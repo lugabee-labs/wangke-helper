@@ -2,7 +2,11 @@
 
 ## v0.1.0（2026-12-28）
 
+- GitHub 仓库：<https://github.com/lugabee-labs/wangke-helper>
+- GitHub Release：<https://github.com/lugabee-labs/wangke-helper/releases/tag/v0.1.0>
 - 发布包：`dist/wangke-helper-v0.1.0-win64.zip`
+- 发布包 SHA256：`2c97895e035552fccc8ee1b69c3ad73d68afdb82d256301b93bd514fadeaceff`
+- `wangke.exe` SHA256：`29fdd2a515387b09ad2969be8b510027d208d645bb060b046c601069bfac0e80`
 - 解压后目录：`wangke-helper-v0.1.0-win64/`
 - 内容：`wangke.exe`（8,728,064 字节，x64，静态 CRT，仅系统 DLL）、`config.example.json`、`README.md`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`docs/USER-GUIDE.md`、`docs/PLATFORM-NOTES.md`、`docs/QA.md`。
 - 发布包 SHA256 / exe SHA256 以 `dist/SHA256SUMS.txt` 为准（每次 `build.ps1` 重新打包后更新）。
