@@ -1,0 +1,36 @@
+{
+  "defaults": {
+    "clazzId": "2002",
+    "userid": "123456",
+    "courseid": "1001",
+    "knowledgeid": "5001",
+    "fid": "999",
+    "reportUrl": "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/3003"
+  },
+  "attachments": [
+    {
+      "type": "video",
+      "jobid": "job-v-1",
+      "objectId": "obj-1",
+      "attDuration": 600,
+      "attDurationEnc": "demo-enc",
+      "isPassed": false,
+      "otherInfo": "demo-other-info&x=1",
+      "jtoken": "demo-jtoken",
+      "videoFaceCaptureEnc": "",
+      "property": "{\"name\": \"示例视频.mp4\"}"
+    },
+    {
+      "type": "document",
+      "jobid": "job-doc-1",
+      "job": true,
+      "property": "{\"name\": \"示例讲义.pdf\"}"
+    },
+    {
+      "type": "workid",
+      "jobid": "job-work-1",
+      "job": true,
+      "property": "{\"name\": \"示例小测\"}"
+    }
+  ]
+}

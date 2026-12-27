@@ -1,0 +1,13 @@
+{
+  "_note": "URL query 参数示例；签名覆盖 uuid/courseId/fileId/studyTotalTime/startDate/endDate/endWatchTime/startWatchTime/uuid（前后各一次 uuid），不包含下划线 _。",
+  "uuid": "AbCd1234",
+  "courseId": "900001",
+  "fileId": "950001",
+  "studyTotalTime": "30",
+  "startDate": "1791625800000",
+  "endDate": "1791625830000",
+  "endWatchTime": "150",
+  "startWatchTime": "120",
+  "_": "1791625830000",
+  "signature": "d0148f2a8b5d0e1d69f063fc344de7eb"
+}

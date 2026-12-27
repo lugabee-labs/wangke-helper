@@ -1,0 +1,8 @@
+/target/
+/dist/
+/docs/research/upstream/
+*.pdb
+*.log
+config.json
+data/
+logs/

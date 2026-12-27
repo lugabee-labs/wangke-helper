@@ -1,0 +1,19 @@
+{
+  "code": 0,
+  "data": {
+    "3001001": {
+      "rate": 0.2,
+      "watch_length": 120,
+      "completed": 0,
+      "video_length": 600,
+      "last_point": 120
+    },
+    "3001003": {
+      "rate": 1.0,
+      "watch_length": 300,
+      "completed": 1,
+      "video_length": 300,
+      "last_point": 300
+    }
+  }
+}

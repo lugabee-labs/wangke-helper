@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "message": null,
+  "data": {
+    "recruitId": 100001,
+    "classId": 13380814,
+    "hasHabbitScore": true,
+    "studyStatus": "0",
+    "courseInfo": {
+      "courseId": 21000001,
+      "name": "示例共享课·马克思主义基本原理",
+      "canJumpChapter": true
+    }
+  }
+}

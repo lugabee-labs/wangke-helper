@@ -1,0 +1,18 @@
+[package]
+name = "wk-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "网课助手桌面客户端"
+
+[[bin]]
+name = "wangke"
+path = "src/main.rs"
+
+[dependencies]
+wk-core = { path = "../wk-core" }
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"

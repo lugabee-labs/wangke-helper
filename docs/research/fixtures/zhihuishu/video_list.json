@@ -1,0 +1,44 @@
+{
+  "code": 0,
+  "message": null,
+  "data": {
+    "recruitId": 100001,
+    "courseId": 21000001,
+    "videoChapterDtos": [
+      {
+        "id": 8001001,
+        "name": "第一章 导论",
+        "videoLessons": [
+          {
+            "id": 1000309492,
+            "name": "1.1 导论（上）",
+            "chapterId": 8001001,
+            "ishaveChildrenLesson": true,
+            "videoSmallLessons": [
+              {
+                "id": 1001248005,
+                "name": "1.1.1 导论一",
+                "videoId": 9001001,
+                "videoSec": 600
+              },
+              {
+                "id": 1001248006,
+                "name": "1.1.2 导论二",
+                "videoId": 9001002,
+                "videoSec": 480
+              }
+            ]
+          },
+          {
+            "id": 1000309493,
+            "name": "1.2 单视频课时",
+            "chapterId": 8001001,
+            "ishaveChildrenLesson": false,
+            "videoId": 9001003,
+            "videoSec": 300
+          }
+        ]
+      }
+    ]
+  }
+}

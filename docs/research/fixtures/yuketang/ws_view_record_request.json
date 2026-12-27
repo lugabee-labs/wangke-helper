@@ -1,0 +1,13 @@
+{
+  "op": "view_record",
+  "cardsID": 700001,
+  "start_time": 1791625800,
+  "data": [
+    5.0,
+    5.0,
+    0.0
+  ],
+  "user_id": 1000001,
+  "platform": "web",
+  "type": "cache"
+}

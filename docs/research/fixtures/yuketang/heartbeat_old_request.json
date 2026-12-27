@@ -1,0 +1,27 @@
+{
+  "heart_data": [
+    {
+      "i": 5,
+      "et": "heartbeat",
+      "p": "web",
+      "n": "cdn.example.invalid",
+      "lob": "ykt",
+      "cp": 10.0,
+      "fp": 0,
+      "tp": 0,
+      "sp": 2.0,
+      "ts": "1791625805000",
+      "u": 1000001,
+      "uip": "",
+      "c": 5001001,
+      "v": 3001001,
+      "skuid": 9001,
+      "classroomid": 12345678,
+      "cc": "cc_demo_001",
+      "d": 600.0,
+      "pg": "3001001_a1b2",
+      "sq": 2,
+      "t": "video"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "success": true,
+  "data": {
+    "id": 3001001,
+    "name": "1.1 视频A",
+    "leaf_type": 0,
+    "user_id": 1000001,
+    "course_id": 5001001,
+    "classroom_id": 12345678,
+    "sku_id": 9001,
+    "content_info": {
+      "media": {
+        "ccid": "cc_demo_001",
+        "duration": 600.0,
+        "playurl": "https://cdn.example.invalid/demo-3001001.m3u8"
+      }
+    }
+  }
+}

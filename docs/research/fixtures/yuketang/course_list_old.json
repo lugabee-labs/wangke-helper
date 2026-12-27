@@ -1,0 +1,21 @@
+{
+  "success": true,
+  "data": {
+    "product_list": [
+      {
+        "course_name": "示例课程·数据结构",
+        "classroom_id": 12345678,
+        "course_sign": "sign_demo_abc123",
+        "sku_id": 9001,
+        "course_id": 5001001
+      },
+      {
+        "course_name": "示例课程·操作系统",
+        "classroom_id": 12345679,
+        "course_sign": "sign_demo_def456",
+        "sku_id": 9002,
+        "course_id": 5001002
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "code": 0,
+  "message": null,
+  "data": {
+    "questionPoint": [
+      {
+        "timeSec": 60,
+        "questionIds": 45600101
+      },
+      {
+        "timeSec": 180,
+        "questionIds": 45600102
+      }
+    ]
+  }
+}

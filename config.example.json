@@ -1,0 +1,15 @@
+{
+  "_comment": "网课助手示例配置。真实配置由程序首次运行生成。请勿在此填写真实 Cookie 后提交到 git。",
+  "accounts": [],
+  "settings": {
+    "speed": 1.0,
+    "daily_limit_minutes": 0,
+    "active_hours": "00:00-23:59",
+    "max_concurrency": 2,
+    "request_gap_ms": 500,
+    "proxy": "",
+    "heartbeat_interval_secs": null,
+    "log_level": "info",
+    "theme": "dark"
+  }
+}

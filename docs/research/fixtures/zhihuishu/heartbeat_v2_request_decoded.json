@@ -1,0 +1,8 @@
+{
+  "_note": "仅用于理解/离线测试：真正发送时先删除 _note，再把其余对象整体 AES-128-CBC(PKCS7) 后 Base64 放入表单 secretStr，并带外层 dateFormate。ewssw 此处为截短示例。",
+  "ewssw": "0,1,26,28,30",
+  "sdsew": "4b4a4044445b5f4b4a4044475a5d4e43424f455a544b48444c445a5141434044455a544b414844445b544a4b4b444f5954414b42444f5b564a413116370e554849440e1c19",
+  "zwsds": "NzAwMDAwMDAx",
+  "courseId": 21000001,
+  "dateFormate": 1791625800000
+}

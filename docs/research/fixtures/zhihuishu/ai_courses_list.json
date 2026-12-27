@@ -1,0 +1,18 @@
+{
+  "code": 200,
+  "message": null,
+  "rt": [
+    {
+      "courseId": "20000001",
+      "courseName": "示例新形态课·复变函数B",
+      "classId": 300001,
+      "className": "示例班级",
+      "teacherUserName": "教师丙",
+      "schoolId": 1,
+      "schedule": 70,
+      "mastery": 100,
+      "status": 2,
+      "linkUrl": "https://ai-smart-course-student-pro.zhihuishu.com/example/course/20000001"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "code": 200,
+  "message": null,
+  "result": {
+    "totalCount": 2,
+    "courseOpenDtos": [
+      {
+        "courseId": 21000001,
+        "courseName": "示例共享课·马克思主义基本原理",
+        "teacherName": "教师甲",
+        "lessonName": "导论",
+        "progress": "81.5%",
+        "recruitId": 100001,
+        "secret": "<RECRUIT_SECRET_SHARE_001>",
+        "schoolName": "示例大学",
+        "courseStartTime": 1782835200000,
+        "courseEndTime": 1798732799000,
+        "courseType": 1
+      },
+      {
+        "courseId": 21000002,
+        "courseName": "示例共享课·大学英语",
+        "teacherName": "教师乙",
+        "lessonName": "Unit 1",
+        "progress": "12.0%",
+        "recruitId": 100002,
+        "secret": "<RECRUIT_SECRET_SHARE_002>",
+        "schoolName": "示例大学",
+        "courseStartTime": 1782835200000,
+        "courseEndTime": 1798732799000,
+        "courseType": 1
+      }
+    ]
+  }
+}

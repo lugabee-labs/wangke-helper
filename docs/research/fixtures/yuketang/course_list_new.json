@@ -1,0 +1,16 @@
+{
+  "errcode": 0,
+  "errmsg": "",
+  "data": {
+    "list": [
+      {
+        "name": "示例课程·数据结构",
+        "classroom_id": 12345678
+      },
+      {
+        "name": "示例课程·操作系统",
+        "classroom_id": 12345679
+      }
+    ]
+  }
+}

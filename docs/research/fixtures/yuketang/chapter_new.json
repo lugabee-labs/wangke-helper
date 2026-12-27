@@ -1,0 +1,34 @@
+{
+  "success": true,
+  "data": {
+    "course_chapter": [
+      {
+        "id": 1001,
+        "name": "第一章 绪论",
+        "section_leaf_list": [
+          {
+            "id": 2001,
+            "name": "1.1 小节A",
+            "leaf_list": [
+              {
+                "id": 3001001,
+                "name": "1.1 视频A",
+                "leaf_type": 0
+              },
+              {
+                "id": 3001002,
+                "name": "1.1 作业",
+                "leaf_type": 6
+              }
+            ]
+          },
+          {
+            "id": 3001003,
+            "name": "1.2 直接视频B",
+            "leaf_type": 0
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "code": 0,
+  "message": null,
+  "data": {
+    "lessonTestQuestionUseInterfaceDtos": [
+      {
+        "testQuestion": {
+          "questionId": 45600101,
+          "questionType": {
+            "name": "单选题"
+          },
+          "questionOptions": [
+            {
+              "id": 111001,
+              "content": "示例选项A",
+              "result": "1"
+            },
+            {
+              "id": 111002,
+              "content": "示例选项B",
+              "result": "0"
+            }
+          ],
+          "content": "示例弹题题干"
+        }
+      }
+    ]
+  }
+}

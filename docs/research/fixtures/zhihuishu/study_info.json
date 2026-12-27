@@ -1,0 +1,22 @@
+{
+  "code": 0,
+  "message": null,
+  "data": {
+    "lv": {
+      "1001248005": {
+        "watchState": 0,
+        "studyTotalTime": 120
+      },
+      "1001248006": {
+        "watchState": 1,
+        "studyTotalTime": 500
+      }
+    },
+    "lesson": {
+      "1000309493": {
+        "watchState": 0,
+        "studyTotalTime": 0
+      }
+    }
+  }
+}

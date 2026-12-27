@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "data": {
+    "3001001": {
+      "completed": 0,
+      "last_point": 120,
+      "video_length": 600,
+      "watch_length": 120,
+      "rate": 0.2
+    }
+  }
+}

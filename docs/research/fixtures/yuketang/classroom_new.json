@@ -1,0 +1,11 @@
+{
+  "errcode": 0,
+  "errmsg": "",
+  "data": {
+    "course_name": "示例课程·数据结构",
+    "name": "2026秋-示例班",
+    "teacher_name": "教师甲",
+    "course_sign": "sign_demo_abc123",
+    "uv_id": 3325
+  }
+}

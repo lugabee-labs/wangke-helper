@@ -1,0 +1,5 @@
+[net]
+retry = 3
+# 静态 CRT（+crt-static）由 build.ps1 在 release 打包时通过 RUSTFLAGS 传入；
+# 不写死在这里，避免 cargo test --workspace 并行编译测试二进制时触发
+# rustc E0462（test/common 模块 + static std）的问题。
