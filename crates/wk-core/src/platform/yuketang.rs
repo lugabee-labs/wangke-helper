@@ -47,12 +47,16 @@ impl PlatformAdapter for YuketangAdapter {
             .get("user_id")
             .or_else(|| profile.get("id"))
             .and_then(value_to_string);
-        let name = profile
-            .get("nickname")
-            .or_else(|| profile.get("name"))
-            .or_else(|| profile.get("realname"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let name = ["nickname", "name", "realname"]
+            .iter()
+            .find_map(|k| {
+                profile
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
         Ok(SessionInfo {
             ok: true,
             message: name
@@ -295,6 +299,22 @@ impl PlatformAdapter for YuketangAdapter {
                 if progress_len > 0.0 {
                     duration = progress_len;
                 }
+                // 学校部署常不给 duration（leaf_info 无、进度接口 SYSTEM USER NOT FOUND）：
+                // 退而求其次——Range 取 mp4 前 1MiB 解析 mvhd；再退按 media.size 粗估。
+                if duration <= 0.0 && !ccid.is_empty() {
+                    if let Ok(u) = ykt_playurl(&http, &base, &classroom_id, &ccid, account) {
+                        if let Some(d) =
+                            ykt_mp4_duration(&http, &u, &ykt_headers(&http, Some(&classroom_id)))
+                        {
+                            duration = d;
+                        }
+                    }
+                }
+                if duration <= 0.0 {
+                    if let Some(sz) = media.get("size").and_then(as_f64).filter(|s| *s > 0.0) {
+                        duration = (sz / 100_000.0).clamp(60.0, 7200.0);
+                    }
+                }
                 let duration_secs = duration.max(0.0).round() as u64;
                 let cdn_domain = url::Url::parse(&media_url)
                     .ok()
@@ -420,8 +440,17 @@ impl PlatformAdapter for YuketangAdapter {
                 .or_else(|| entry.get("watch_length").and_then(as_f64))
                 .unwrap_or(0.0);
         }
+        if duration <= 0.0 && !ccid.is_empty() {
+            if let Ok(u) = ykt_playurl(&http, &base, &classroom_id, &ccid, ctx.account) {
+                if let Some(d) = ykt_mp4_duration(&http, &u, &ykt_headers(&http, Some(&classroom_id)))
+                {
+                    duration = d;
+                }
+            }
+        }
         if duration <= 0.0 {
-            return Err(CoreError::ApiChanged("雨课堂视频时长未知（leaf_info 与进度接口都未给出时长）".into()));
+            // 时长实在拿不到也照播：心跳仍上报，完成与否交平台判定，不再硬错中断整门课。
+            duration = 900.0;
         }
         if start >= duration {
             start = 0.0;
@@ -771,10 +800,17 @@ fn parse_ykt_new_courses(list: &[Value], uv: &str) -> Vec<Course> {
     list.iter()
         .filter_map(|item| {
             let classroom_id = item.get("classroom_id").and_then(value_to_string)?;
+            // 外层 name 常是班级组编号串（"2026秋-2623607,2623606"），真课名在内嵌 course.name。
             let name = item
-                .get("name")
-                .or_else(|| item.get("course_name"))
+                .pointer("/course/name")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    item.get("name")
+                        .or_else(|| item.get("course_name"))
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or("未命名课程")
                 .to_string();
             let mut extra = BTreeMap::new();
@@ -1025,6 +1061,40 @@ fn as_f64(v: &Value) -> Option<f64> {
         .or_else(|| v.as_i64().map(|i| i as f64))
         .or_else(|| v.as_u64().map(|u| u as f64))
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// 从 mp4 字节流里找 moov/mvhd box 解析时长（秒）；moov 不在头部（非 faststart）时返回 None。
+fn mp4_duration_from_bytes(bytes: &[u8]) -> Option<f64> {
+    let i = bytes.windows(4).position(|w| w == b"mvhd")?;
+    let version = *bytes.get(i + 4)?;
+    let be32 = |o: usize| -> Option<u64> {
+        Some(u32::from_be_bytes(bytes[o..o + 4].try_into().ok()?) as u64)
+    };
+    let be64 = |o: usize| -> Option<u64> {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(bytes.get(o..o + 8)?);
+        Some(u64::from_be_bytes(b))
+    };
+    let (ts, dur) = if version == 1 {
+        (be32(i + 24)?, be64(i + 28)? as f64)
+    } else {
+        (be32(i + 16)?, be32(i + 20)? as f64)
+    };
+    if ts > 0 { Some(dur / ts as f64) } else { None }
+}
+
+/// Range 取 mp4 前 1 MiB 解析时长；学校部署 leaf_info/playurl 常不给 duration，靠这里补。
+fn ykt_mp4_duration(http: &HttpClient, playurl: &str, hdrs: &[(String, String)]) -> Option<f64> {
+    let mut h: Vec<(&str, &str)> = hdrs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    h.push(("Range", "bytes=0-1048575"));
+    let resp = http.get_retry(playurl, &h, 2).ok()?;
+    if !resp.ok() {
+        return None;
+    }
+    mp4_duration_from_bytes(&resp.bytes)
 }
 
 fn value_to_string(v: &Value) -> Option<String> {
