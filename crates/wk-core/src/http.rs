@@ -2,7 +2,7 @@ use crate::cookies::CookieJar;
 use crate::error::{CoreError, Result};
 use crate::model::AccountConfig;
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderMap, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, SET_COOKIE, USER_AGENT as UA_HEADER};
+use reqwest::header::{HeaderMap, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, USER_AGENT as UA_HEADER};
 use reqwest::{Method, Proxy};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +16,8 @@ pub struct HttpResponse {
     pub final_url: String,
     pub headers: HeaderMap,
     pub text: String,
+    /// 原始响应字节（mp4 mvhd 等二进制探测用；文本响应与 text 同源）。
+    pub bytes: Vec<u8>,
 }
 
 impl HttpResponse {
@@ -56,7 +58,7 @@ impl HttpClient {
             .connect_timeout(Duration::from_secs(12))
             .pool_max_idle_per_host(0)
             .tcp_nodelay(true)
-            .redirect(reqwest::redirect::Policy::limited(12))
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(USER_AGENT);
         let proxy = proxy.trim();
         if proxy.is_empty() {
@@ -152,8 +154,86 @@ impl HttpClient {
         headers: &[(&str, &str)],
         body: Option<(Vec<u8>, String)>,
     ) -> Result<HttpResponse> {
-        let url = self.resolve(original_url);
-        let mut req = self.client.request(method.clone(), &url);
+        // 手工跟跳转：chaoxing 系第一跳会下发新的 route/会话 cookie，
+        // 后续跳必须带着它才认登录态。reqwest 内建跟随只在最终响应合并
+        // 一次 Set-Cookie，中间跳的更新全丢，于是课程入口被弹回 passport。
+        let mut cur = self.resolve(original_url);
+        let mut cur_method = method;
+        let mut resp = self.send_once(&cur_method, &cur, headers, body.as_ref())?;
+        for _ in 0..12 {
+            let status = resp.status().as_u16();
+            let set_cookie: Vec<String> = resp
+                .headers()
+                .get_all(SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(str::to_string))
+                .collect();
+            if let Ok(mut jar) = self.jar.lock() {
+                for value in &set_cookie {
+                    jar.merge_set_cookie(value);
+                }
+            }
+            if !(300..400).contains(&status) {
+                let hdrs = resp.headers().clone();
+                let bytes = resp.bytes().unwrap_or_default();
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                return Ok(HttpResponse {
+                    status,
+                    final_url: cur.clone(),
+                    headers: hdrs,
+                    text,
+                    bytes: bytes.to_vec(),
+                });
+            }
+            let Some(loc) = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+            else {
+                let hdrs = resp.headers().clone();
+                let bytes = resp.bytes().unwrap_or_default();
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                return Ok(HttpResponse {
+                    status,
+                    final_url: cur.clone(),
+                    headers: hdrs,
+                    text,
+                    bytes: bytes.to_vec(),
+                });
+            };
+            let next = if loc.contains("://") {
+                loc
+            } else {
+                let base = Url::parse(&cur).map_err(|e| CoreError::Network(e.to_string()))?;
+                base.join(&loc).map(|u| u.to_string()).unwrap_or(loc)
+            };
+            // 30x 之后按浏览器惯例转 GET、丢 body
+            cur_method = Method::GET;
+            cur = next;
+            resp = self.send_once(&cur_method, &cur, headers, None)?;
+        }
+        let st = resp.status().as_u16();
+        let hdrs = resp.headers().clone();
+        let bytes = resp.bytes().unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        Ok(HttpResponse {
+            status: st,
+            final_url: cur,
+            headers: hdrs,
+            text,
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    fn send_once(
+        &self,
+        method: &Method,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&(Vec<u8>, String)>,
+    ) -> Result<reqwest::blocking::Response> {
+        let mut req = self.client.request(method.clone(), url);
         let mut has_accept = false;
         let mut has_lang = false;
         let mut has_ct = false;
@@ -189,28 +269,11 @@ impl HttpClient {
         }
         if let Some((bytes, content_type)) = body {
             if !has_ct {
-                req = req.header(CONTENT_TYPE, content_type);
+                req = req.header(CONTENT_TYPE, content_type.clone());
             }
-            req = req.body(bytes);
+            req = req.body(bytes.clone());
         }
-        let resp = req.send()?;
-        let status = resp.status().as_u16();
-        let final_url = resp.url().to_string();
-        let resp_headers = resp.headers().clone();
-        if let Ok(mut jar) = self.jar.lock() {
-            for value in resp_headers.get_all(SET_COOKIE) {
-                if let Ok(s) = value.to_str() {
-                    jar.merge_set_cookie(s);
-                }
-            }
-        }
-        let text = resp.text().unwrap_or_default();
-        Ok(HttpResponse {
-            status,
-            final_url,
-            headers: resp_headers,
-            text,
-        })
+        Ok(req.send()?)
     }
 }
 

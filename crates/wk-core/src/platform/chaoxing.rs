@@ -281,6 +281,17 @@ impl PlatformAdapter for ChaoxingAdapter {
             ],
             3,
         )?;
+        if std::env::var("WK_DBG").is_ok() {
+            let jar = http.jar();
+            eprintln!(
+                "[dbg] jar={} entries config_len={} header_len={} uid={:?} fid={:?}",
+                jar.entries().len(),
+                account.cookies.len(),
+                jar.header_value().len(),
+                jar.get("_uid"),
+                jar.get("fid")
+            );
+        }
         guard_response(&meta, "打开学习通课程首页")?;
         let hidden = hidden_inputs(&meta.text);
         let mut query: BTreeMap<String, String> = BTreeMap::new();
