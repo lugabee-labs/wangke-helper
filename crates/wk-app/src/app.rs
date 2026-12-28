@@ -112,7 +112,7 @@ pub struct WangkeApp {
     selected_account: Option<String>,
     show_add: bool,
     draft: AccountDraft,
-    engine: Option<EngineHandle>,
+    engines: Vec<EngineHandle>,
     run_tasks: Vec<RunTaskUi>,
     logs: Vec<LogEntry>,
     last_summary: Option<RunSummary>,
@@ -144,7 +144,7 @@ impl WangkeApp {
         let (bg_tx, bg_rx) = mpsc::channel();
         let mut app = Self {
             paths, config, page: Page::Accounts, bg_tx, bg_rx, probe: HashMap::new(), courses_ui: HashMap::new(),
-            selected_account: None, show_add: false, draft: AccountDraft::default(), engine: None, run_tasks: Vec::new(),
+            selected_account: None, show_add: false, draft: AccountDraft::default(), engines: Vec::new(), run_tasks: Vec::new(),
             logs: Vec::new(), last_summary: None, running_accounts: HashSet::new(), toast: None, fonts_loaded: loaded,
             request_repaint_until: None, help_open: HelpSection::Start,
         };
@@ -285,22 +285,28 @@ impl WangkeApp {
     }
 
     fn poll_engine(&mut self) {
+        // 多 run 并存：逐个 handle 排空事件；线程结束（Disconnected）即收尸 join。
         let mut events: Vec<EngineEvent> = Vec::new();
-        let mut finished = false;
-        let mut stop_now = false;
-        if let Some(h) = self.engine.as_ref() {
+        let mut dead: Vec<usize> = Vec::new();
+        for (i, h) in self.engines.iter().enumerate() {
             loop {
                 match h.receiver().try_recv() {
-                    Ok(ev) => { if matches!(ev, EngineEvent::RunFinished { .. }) { finished = true; } events.push(ev); }
+                    Ok(ev) => events.push(ev),
                     Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => { stop_now = true; break; }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        dead.push(i);
+                        break;
+                    }
                 }
             }
         }
-        if finished || stop_now {
-            if let Some(h) = self.engine.take() { h.join(); }
+        for i in dead.into_iter().rev() {
+            let h = self.engines.remove(i);
+            h.join();
         }
-        for ev in events { self.handle_engine_event(ev); }
+        for ev in events {
+            self.handle_engine_event(ev);
+        }
     }
 
     fn handle_engine_event(&mut self, ev: EngineEvent) {
@@ -369,7 +375,6 @@ impl WangkeApp {
                 self.push_log(if cancelled { LogLevel::Warn } else if summary.failed > 0 || summary.accounts_failed > 0 { LogLevel::Error } else { LogLevel::Success }, &text);
                 self.toast = Some(Toast { text, error: summary.failed > 0 || summary.accounts_failed > 0, at: Instant::now() });
                 self.last_summary = Some(summary);
-                self.running_accounts.clear();
             }
         }
     }
@@ -383,13 +388,25 @@ impl WangkeApp {
     }
 
     fn start_plans(&mut self, ctx: &egui::Context, accounts: Vec<AccountPlan>) {
-        if self.engine.is_some() { self.toast = Some(Toast { text: "已有任务在运行，请先停止或等待结束".into(), error: false, at: Instant::now() }); return; }
         if accounts.is_empty() { self.toast = Some(Toast { text: "没有可运行的账号或任务".into(), error: true, at: Instant::now() }); return; }
-        self.run_tasks.clear(); self.running_accounts.clear(); self.last_summary = None;
-        let n = accounts.len();
+        // 账号相对独立：不同账号的 run 并存；同账号重复启动才拦。
+        let mut fresh: Vec<AccountPlan> = Vec::new();
+        let mut dup: Vec<String> = Vec::new();
+        for p in accounts {
+            if self.running_accounts.contains(&p.account.id) {
+                dup.push(p.account.name.clone());
+            } else {
+                fresh.push(p);
+            }
+        }
+        if fresh.is_empty() {
+            self.toast = Some(Toast { text: format!("{} 已在运行中", dup.join("、")), error: false, at: Instant::now() });
+            return;
+        }
+        let n = fresh.len();
         self.push_log(LogLevel::Info, &format!("====== 启动运行（{n} 个账号）======"));
-        let handle = Engine::start(&self.paths, RunRequest { accounts }, self.config.settings.clone());
-        self.engine = Some(handle);
+        let handle = Engine::start(&self.paths, RunRequest { accounts: fresh }, self.config.settings.clone());
+        self.engines.push(handle);
         self.page = Page::Run;
         ctx.request_repaint_after(Duration::from_millis(100));
     }
@@ -401,7 +418,12 @@ impl WangkeApp {
     }
 
     fn stop_run(&mut self, ctx: &egui::Context) {
-        if let Some(h) = &self.engine { h.stop(); self.push_log(LogLevel::Warn, "已发送停止信号，正在等待当前请求结束…"); }
+        if self.engines.is_empty() {
+            self.toast = Some(Toast { text: "当前没有运行中的任务".into(), error: false, at: Instant::now() });
+            return;
+        }
+        for h in &self.engines { h.stop(); }
+        self.push_log(LogLevel::Warn, "已发送停止信号，正在等待当前请求结束…");
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 
@@ -421,7 +443,7 @@ impl WangkeApp {
     }
 
     fn remove_account(&mut self, id: &str) {
-        if self.engine.is_some() { self.toast = Some(Toast { text: "运行期间不能删除账号，请先停止任务".into(), error: false, at: Instant::now() }); return; }
+        if !self.engines.is_empty() { self.toast = Some(Toast { text: "运行期间不能删除账号，请先停止任务".into(), error: false, at: Instant::now() }); return; }
         if let Some(pos) = self.config.accounts.iter().position(|a| a.id == id) {
             let acc = self.config.accounts.remove(pos);
             self.probe.remove(id); self.courses_ui.remove(id);
@@ -560,7 +582,7 @@ impl eframe::App for WangkeApp {
 
         self.poll_background();
         self.poll_engine();
-        if self.engine.is_some() { ctx.request_repaint_after(Duration::from_millis(180)); }
+        if !self.engines.is_empty() { ctx.request_repaint_after(Duration::from_millis(180)); }
         if let Some(until) = self.request_repaint_until {
             if Instant::now() < until { ctx.request_repaint_after(Duration::from_millis(140)); } else { self.request_repaint_until = None; }
         }
@@ -580,7 +602,7 @@ impl eframe::App for WangkeApp {
 
         if self.show_add { self.render_add_modal(ctx, &pal); }
         self.render_toast(ctx, &pal);
-        if self.toast.is_some() || self.engine.is_some() { ctx.request_repaint_after(Duration::from_millis(250)); }
+        if self.toast.is_some() || !self.engines.is_empty() { ctx.request_repaint_after(Duration::from_millis(250)); }
     }
 }
 
@@ -627,7 +649,7 @@ impl WangkeApp {
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(RichText::new(format!("版本 {} · 本地便携版", wk_core::VERSION)).size(10.5).color(pal.faint));
                     ui.add_space(6.0);
-                    if self.engine.is_some() {
+                    if !self.engines.is_empty() {
                         pill(ui, &format!("运行中 · {} 个活动账号", self.running_accounts.len().max(1)), pal.success, pal.success_soft);
                     } else if let Some(sum) = &self.last_summary {
                         pill(ui, &format!("上次完成 {} · 失败 {}", sum.completed, sum.failed), if sum.failed > 0 || sum.accounts_failed > 0 { pal.warn } else { pal.muted }, pal.card_alt);
@@ -658,7 +680,7 @@ impl WangkeApp {
                 ui.label(RichText::new(subtitle).size(12.5).color(pal.muted));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.engine.is_some() {
+                if !self.engines.is_empty() {
                     if danger_button(ui, pal, "停止全部", true).clicked() { do_stop = true; }
                     ui.add_space(4.0);
                     pill(ui, &format!("运行中 · {} 个账号", self.running_accounts.len().max(1)), pal.success, pal.success_soft);
@@ -749,7 +771,7 @@ impl WangkeApp {
                                 }
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if danger_ghost_button(ui, pal, "删除", self.engine.is_none()).clicked() { remove_id = Some(acc.id.clone()); }
+                                if danger_ghost_button(ui, pal, "删除", self.engines.is_empty()).clicked() { remove_id = Some(acc.id.clone()); }
                                 let checking = probe.map(|p| p.checking).unwrap_or(false);
                                 if ghost_button(ui, pal, if checking { "检测中…" } else { "检测登录" }, !checking).clicked() { probe_id = Some(acc.id.clone()); }
                             });
@@ -848,7 +870,7 @@ impl WangkeApp {
         if let Some(id) = switch_to { self.selected_account = Some(id); ctx.request_repaint(); return; }
         let Some(current) = self.selected_account.clone() else { return; };
         let Some(account) = self.config.account(&current).cloned() else { return; };
-        let running = self.engine.is_some();
+        let running = !self.engines.is_empty();
         let need_fetch = {
             let st = self.courses_ui.entry(current.clone()).or_default();
             !st.loaded_once && !st.loading
@@ -1011,7 +1033,7 @@ impl WangkeApp {
     }
 
     fn page_run(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
-        let running = self.engine.is_some();
+        let running = !self.engines.is_empty();
         let mut do_start = false;
         let mut do_stop = false;
         let completed = self.run_tasks.iter().filter(|t| t.status == RunStatus::Completed).count();
