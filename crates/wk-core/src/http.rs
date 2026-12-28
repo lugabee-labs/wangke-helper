@@ -4,11 +4,13 @@ use crate::model::AccountConfig;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, USER_AGENT as UA_HEADER};
 use reqwest::{Method, Proxy};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use url::Url;
 
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
+const MAX_REDIRECTS: usize = 12;
 
 #[derive(Clone, Debug)]
 pub struct HttpResponse {
@@ -103,6 +105,13 @@ impl HttpClient {
         self.request(Method::GET, url, headers, None)
     }
 
+    /// 只用于公开 CDN 上的小范围媒体探测（如 mp4 前 1MiB 的 mvhd）：
+    /// 不发送账号 Cookie（避免把平台会话 Cookie 泄露给第三方 CDN），
+    /// 且最多读取 `max_bytes` 字节——即使 CDN 忽略 Range 返回整段视频也不会把文件读进内存。
+    pub fn get_public_limited(&self, url: &str, headers: &[(&str, &str)], max_bytes: usize) -> Result<HttpResponse> {
+        self.request_inner(Method::GET, url, headers, None, Some(max_bytes), false)
+    }
+
     pub fn get_retry(&self, url: &str, headers: &[(&str, &str)], attempts: usize) -> Result<HttpResponse> {
         let attempts = attempts.max(1);
         let mut last_err: Option<CoreError> = None;
@@ -154,76 +163,72 @@ impl HttpClient {
         headers: &[(&str, &str)],
         body: Option<(Vec<u8>, String)>,
     ) -> Result<HttpResponse> {
-        // 手工跟跳转：chaoxing 系第一跳会下发新的 route/会话 cookie，
-        // 后续跳必须带着它才认登录态。reqwest 内建跟随只在最终响应合并
-        // 一次 Set-Cookie，中间跳的更新全丢，于是课程入口被弹回 passport。
+        self.request_inner(method, original_url, headers, body, None, true)
+    }
+
+    /// 手工逐跳跟重定向：
+    /// - 每一跳的 Set-Cookie 都立即合并进本客户端 CookieJar，再用新 jar 续请求；
+    ///   （reqwest 内建跟随只在最终响应合并一次，学习通 302 上的 route/会话 Cookie 会丢）
+    /// - 只有 301/302/303/307/308 且带 Location 才跟；300/304/305/306 原样返回；
+    /// - 301/302/303 按浏览器惯例改 GET（HEAD 保持 HEAD）并丢 body；307/308 保留方法与 body；
+    /// - Location 用当前 URL 解析（支持相对、`//host/path`、绝对 URL），并继续受测试用 base_url 覆盖；
+    /// - 最多 12 跳，超过返回 Network 错误。
+    fn request_inner(
+        &self,
+        method: Method,
+        original_url: &str,
+        headers: &[(&str, &str)],
+        body: Option<(Vec<u8>, String)>,
+        max_body: Option<usize>,
+        send_cookies: bool,
+    ) -> Result<HttpResponse> {
         let mut cur = self.resolve(original_url);
         let mut cur_method = method;
-        let mut resp = self.send_once(&cur_method, &cur, headers, body.as_ref())?;
-        for _ in 0..12 {
+        let mut cur_body = body;
+        for hop in 0..=MAX_REDIRECTS {
+            let resp = self.send_once(&cur_method, &cur, headers, cur_body.as_ref(), send_cookies)?;
             let status = resp.status().as_u16();
-            let set_cookie: Vec<String> = resp
-                .headers()
-                .get_all(SET_COOKIE)
-                .iter()
-                .filter_map(|v| v.to_str().ok().map(str::to_string))
-                .collect();
-            if let Ok(mut jar) = self.jar.lock() {
-                for value in &set_cookie {
-                    jar.merge_set_cookie(value);
+            let resp_headers = resp.headers().clone();
+            if send_cookies {
+                if let Ok(mut jar) = self.jar.lock() {
+                    for value in resp_headers.get_all(SET_COOKIE) {
+                        if let Ok(s) = value.to_str() {
+                            jar.merge_set_cookie(s);
+                        }
+                    }
                 }
             }
-            if !(300..400).contains(&status) {
-                let hdrs = resp.headers().clone();
-                let bytes = resp.bytes().unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes).to_string();
-                return Ok(HttpResponse {
-                    status,
-                    final_url: cur.clone(),
-                    headers: hdrs,
-                    text,
-                    bytes: bytes.to_vec(),
-                });
-            }
-            let Some(loc) = resp
-                .headers()
+            let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
+            let location = resp_headers
                 .get(LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-            else {
-                let hdrs = resp.headers().clone();
-                let bytes = resp.bytes().unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes).to_string();
-                return Ok(HttpResponse {
-                    status,
-                    final_url: cur.clone(),
-                    headers: hdrs,
-                    text,
-                    bytes: bytes.to_vec(),
-                });
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let (Some(loc), true) = (location, is_redirect) else {
+                return finish_response(resp, status, cur, resp_headers, max_body);
             };
-            let next = if loc.contains("://") {
-                loc
-            } else {
-                let base = Url::parse(&cur).map_err(|e| CoreError::Network(e.to_string()))?;
-                base.join(&loc).map(|u| u.to_string()).unwrap_or(loc)
-            };
-            // 30x 之后按浏览器惯例转 GET、丢 body
-            cur_method = Method::GET;
-            cur = next;
-            resp = self.send_once(&cur_method, &cur, headers, None)?;
+            if hop == MAX_REDIRECTS {
+                return Err(CoreError::Network(format!(
+                    "重定向次数过多（超过 {MAX_REDIRECTS} 跳）：{original_url}"
+                )));
+            }
+            let base = Url::parse(&cur)
+                .map_err(|e| CoreError::Network(format!("当前 URL 无法解析：{e}")))?;
+            let next = base
+                .join(&loc)
+                .map_err(|e| CoreError::Network(format!("重定向 Location 无效（{loc}）：{e}")))?;
+            if !matches!(next.scheme(), "http" | "https") {
+                return Err(CoreError::Network(format!("不支持的重定向协议：{}", next.scheme())));
+            }
+            if matches!(status, 301 | 302 | 303) && cur_method != Method::HEAD {
+                cur_method = Method::GET;
+                cur_body = None;
+            }
+            let next_raw = next.to_string();
+            cur = self.resolve(&next_raw);
         }
-        let st = resp.status().as_u16();
-        let hdrs = resp.headers().clone();
-        let bytes = resp.bytes().unwrap_or_default();
-        let text = String::from_utf8_lossy(&bytes).to_string();
-        Ok(HttpResponse {
-            status: st,
-            final_url: cur,
-            headers: hdrs,
-            text,
-            bytes: bytes.to_vec(),
-        })
+        unreachable!("redirect loop always returns or errors")
     }
 
     fn send_once(
@@ -232,6 +237,7 @@ impl HttpClient {
         url: &str,
         headers: &[(&str, &str)],
         body: Option<&(Vec<u8>, String)>,
+        send_cookies: bool,
     ) -> Result<reqwest::blocking::Response> {
         let mut req = self.client.request(method.clone(), url);
         let mut has_accept = false;
@@ -259,13 +265,15 @@ impl HttpClient {
         if !has_ua {
             req = req.header(UA_HEADER, USER_AGENT);
         }
-        let cookie_header = self
-            .jar
-            .lock()
-            .map(|j| j.header_value())
-            .unwrap_or_default();
-        if !cookie_header.is_empty() {
-            req = req.header(COOKIE, cookie_header);
+        if send_cookies {
+            let cookie_header = self
+                .jar
+                .lock()
+                .map(|j| j.header_value())
+                .unwrap_or_default();
+            if !cookie_header.is_empty() {
+                req = req.header(COOKIE, cookie_header);
+            }
         }
         if let Some((bytes, content_type)) = body {
             if !has_ct {
@@ -274,6 +282,59 @@ impl HttpClient {
             req = req.body(bytes.clone());
         }
         Ok(req.send()?)
+    }
+}
+
+fn finish_response(
+    resp: reqwest::blocking::Response,
+    status: u16,
+    final_url: String,
+    headers: HeaderMap,
+    max_body: Option<usize>,
+) -> Result<HttpResponse> {
+    let bytes = match max_body {
+        Some(limit) => {
+            let mut buf = Vec::with_capacity(limit.min(64 * 1024));
+            let mut limited = resp.take(limit as u64 + 1);
+            limited
+                .read_to_end(&mut buf)
+                .map_err(|e| CoreError::Network(format!("读取响应体失败：{e}")))?;
+            if buf.len() > limit {
+                buf.truncate(limit);
+            }
+            buf
+        }
+        None => resp.bytes()?.to_vec(),
+    };
+    let text = decode_text(&bytes, &headers);
+    Ok(HttpResponse { status, final_url, headers, text, bytes })
+}
+
+/// 按 Content-Type 的 charset 解码文本；识别常见 GBK/GB18030，缺省按 UTF-8（非法字节替换）。
+fn decode_text(raw: &[u8], headers: &HeaderMap) -> String {
+    let bytes = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    let charset = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| {
+            ct.split(';').skip(1).find_map(|part| {
+                let part = part.trim();
+                if part.get(..8).map(|p| p.eq_ignore_ascii_case("charset=")).unwrap_or(false) {
+                    Some(part.get(8..).unwrap_or("").trim().trim_matches('"').trim_matches('\'').to_string())
+                } else {
+                    None
+                }
+            })
+        });
+    if let Some(label) = charset {
+        if let Some(enc) = encoding_rs::Encoding::for_label(label.as_bytes()) {
+            let (cow, _, _) = enc.decode(bytes);
+            return cow.into_owned();
+        }
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
@@ -352,5 +413,18 @@ mod tests {
     fn encode_keeps_unreserved() {
         assert_eq!(url_encode("a b/c?d=e&f"), "a%20b%2Fc%3Fd%3De%26f");
         assert_eq!(url_encode("中文"), "%E4%B8%AD%E6%96%87");
+    }
+
+    #[test]
+    fn decode_text_respects_charset_and_utf8_default() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, "text/html; charset=gbk".parse().unwrap());
+        let (gbk, _, _) = encoding_rs::GBK.encode("中文测试");
+        assert_eq!(decode_text(&gbk, &headers), "中文测试");
+        headers.insert(CONTENT_TYPE, "application/json; charset=\"utf-8\"".parse().unwrap());
+        let utf8 = [0xEF, 0xBB, 0xBF, b'O', b'K'];
+        assert_eq!(decode_text(&utf8, &headers), "OK");
+        let no_header = HeaderMap::new();
+        assert_eq!(decode_text("中文".as_bytes(), &no_header), "中文");
     }
 }

@@ -34,19 +34,27 @@ pub struct MockResponse {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl MockResponse {
     pub fn html(body: impl Into<String>) -> Self {
-        Self { status: 200, content_type: "text/html; charset=utf-8".into(), body: body.into().into_bytes() }
+        Self { status: 200, content_type: "text/html; charset=utf-8".into(), body: body.into().into_bytes(), headers: Vec::new() }
     }
     pub fn json(value: serde_json::Value) -> Self {
-        Self { status: 200, content_type: "application/json; charset=utf-8".into(), body: value.to_string().into_bytes() }
+        Self { status: 200, content_type: "application/json; charset=utf-8".into(), body: value.to_string().into_bytes(), headers: Vec::new() }
     }
     pub fn text(body: impl Into<String>) -> Self {
-        Self { status: 200, content_type: "text/plain; charset=utf-8".into(), body: body.into().into_bytes() }
+        Self { status: 200, content_type: "text/plain; charset=utf-8".into(), body: body.into().into_bytes(), headers: Vec::new() }
+    }
+    pub fn bytes(body: Vec<u8>, content_type: impl Into<String>) -> Self {
+        Self { status: 200, content_type: content_type.into(), body, headers: Vec::new() }
     }
     pub fn status(mut self, status: u16) -> Self { self.status = status; self }
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
 }
 
 pub struct MockServer {
@@ -134,11 +142,20 @@ where
                                 MockResponse::text(format!("mock handler panic: {msg}")).status(500)
                             }
                         };
-                        let reason = match resp.status { 200 => "OK", 404 => "Not Found", 403 => "Forbidden", 202 => "Accepted", 500 => "Internal Server Error", _ => "Status" };
-                        let head = format!(
-                            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        let reason = match resp.status {
+                            200 => "OK", 206 => "Partial Content", 301 => "Moved Permanently", 302 => "Found",
+                            303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect",
+                            308 => "Permanent Redirect", 404 => "Not Found", 403 => "Forbidden",
+                            202 => "Accepted", 500 => "Internal Server Error", _ => "Status",
+                        };
+                        let mut head = format!(
+                            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
                             resp.status, reason, resp.content_type, resp.body.len()
                         );
+                        for (k, v) in &resp.headers {
+                            head.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        head.push_str("\r\n");
                         let _ = stream.write_all(head.as_bytes());
                         let _ = stream.write_all(&resp.body);
                         let _ = stream.flush();

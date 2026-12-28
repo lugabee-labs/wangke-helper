@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 const DEFAULT_DOMAIN: &str = "pro.yuketang.cn";
+/// 当学校部署既无 duration、也无法从 mp4/ size 推得时长时的保守兜底（秒）。
+const YKT_FALLBACK_DURATION: f64 = 900.0;
 
 pub struct YuketangAdapter;
 
@@ -27,8 +29,7 @@ impl PlatformAdapter for YuketangAdapter {
         Platform::Yuketang
     }
 
-    fn check_session(&self, account: &AccountConfig, settings: &Settings) -> Result<SessionInfo> {
-        let http = ykt_http(account, settings)?;
+    fn check_session(&self, http: &HttpClient, account: &AccountConfig, _settings: &Settings) -> Result<SessionInfo> {
         require_ykt_cookie(&http)?;
         let base = ykt_base(account);
         let url = format!("{base}/v/course_meta/user_info");
@@ -68,8 +69,7 @@ impl PlatformAdapter for YuketangAdapter {
         })
     }
 
-    fn list_courses(&self, account: &AccountConfig, settings: &Settings) -> Result<Vec<Course>> {
-        let http = ykt_http(account, settings)?;
+    fn list_courses(&self, http: &HttpClient, account: &AccountConfig, _settings: &Settings) -> Result<Vec<Course>> {
         require_ykt_cookie(&http)?;
         let base = ykt_base(account);
 
@@ -148,8 +148,7 @@ impl PlatformAdapter for YuketangAdapter {
         }
     }
 
-    fn load_course(&self, account: &AccountConfig, settings: &Settings, course: &Course) -> Result<Course> {
-        let http = ykt_http(account, settings)?;
+    fn load_course(&self, http: &HttpClient, account: &AccountConfig, settings: &Settings, course: &Course) -> Result<Course> {
         require_ykt_cookie(&http)?;
         let base = ykt_base(account);
         let classroom_id = course
@@ -278,14 +277,10 @@ impl PlatformAdapter for YuketangAdapter {
                 let ccid = media.get("ccid").and_then(value_to_string).unwrap_or_default();
                 let mut duration = media.get("duration").and_then(as_f64).unwrap_or(0.0);
                 let mut media_url = media.get("playurl").and_then(Value::as_str).unwrap_or("").to_string();
-                if media_url.is_empty() && !ccid.is_empty() {
-                    if let Ok(u) = ykt_playurl(&http, &base, &classroom_id, &ccid, account) {
-                        media_url = u;
-                    }
-                }
+                let mut duration_source = if duration > 0.0 { "api" } else { "" };
                 sleep_gap(settings);
                 // 一些课程在首次访问前没有进度记录，不视为错误。
-                let progress = ykt_get_progress(
+                let progress_lookup = ykt_get_progress(
                     &http,
                     &base,
                     &user_id,
@@ -293,28 +288,49 @@ impl PlatformAdapter for YuketangAdapter {
                     &cid_actual,
                     &leaf_id,
                     &uv_id,
-                )?.unwrap_or(Value::Null);
+                )?;
+                let progress = match progress_lookup {
+                    ProgressLookup::Entry(v) => v,
+                    ProgressLookup::Empty | ProgressLookup::Unavailable(_) => Value::Null,
+                };
                 let completed = progress.get("completed").map(json_truthy).unwrap_or(false);
                 let progress_len = progress.get("video_length").and_then(as_f64).unwrap_or(0.0);
                 if progress_len > 0.0 {
                     duration = progress_len;
+                    duration_source = "progress";
                 }
                 // 学校部署常不给 duration（leaf_info 无、进度接口 SYSTEM USER NOT FOUND）：
-                // 退而求其次——Range 取 mp4 前 1MiB 解析 mvhd；再退按 media.size 粗估。
-                if duration <= 0.0 && !ccid.is_empty() {
-                    if let Ok(u) = ykt_playurl(&http, &base, &classroom_id, &ccid, account) {
-                        if let Some(d) =
-                            ykt_mp4_duration(&http, &u, &ykt_headers(&http, Some(&classroom_id)))
-                        {
+                // 退而求其次——取 playurl / 已有 media_url，Range 读 mp4 前 1MiB 解析 moov/mvhd；
+                // 再退按 media.size 粗估；都拿不到时给保守兜底（与 watch 阶段一致）。
+                if duration <= 0.0 {
+                    let probe_url = if !media_url.is_empty() {
+                        Some(media_url.clone())
+                    } else if !ccid.is_empty() {
+                        ykt_playurl(&http, &base, &classroom_id, &ccid, account).ok()
+                    } else {
+                        None
+                    };
+                    if let Some(u) = probe_url {
+                        if let Some(d) = ykt_mp4_duration(&http, &u, &ykt_headers(&http, Some(&classroom_id))) {
                             duration = d;
+                            duration_source = "mvhd";
+                            if media_url.is_empty() {
+                                media_url = u;
+                            }
                         }
                     }
                 }
                 if duration <= 0.0 {
                     if let Some(sz) = media.get("size").and_then(as_f64).filter(|s| *s > 0.0) {
                         duration = (sz / 100_000.0).clamp(60.0, 7200.0);
+                        duration_source = "size_estimate";
                     }
                 }
+                if duration <= 0.0 {
+                    duration = YKT_FALLBACK_DURATION;
+                    duration_source = "fallback";
+                }
+                let duration_estimated = matches!(duration_source, "size_estimate" | "fallback");
                 let duration_secs = duration.max(0.0).round() as u64;
                 let cdn_domain = url::Url::parse(&media_url)
                     .ok()
@@ -329,6 +345,10 @@ impl PlatformAdapter for YuketangAdapter {
                 context.insert("ccid".into(), ccid);
                 context.insert("duration_secs".into(), duration_secs.to_string());
                 context.insert("duration".into(), format!("{duration:.3}"));
+                context.insert("duration_source".into(), duration_source.into());
+                if duration_estimated {
+                    context.insert("duration_estimated".into(), "1".into());
+                }
                 context.insert("cdn_domain".into(), cdn_domain);
                 context.insert("uv_id".into(), uv_id.clone());
                 context.insert("media_url".into(), media_url);
@@ -346,7 +366,11 @@ impl PlatformAdapter for YuketangAdapter {
                     title: leaf_name,
                     kind: TaskKind::Video,
                     completed,
-                    detail: format!("雨课堂视频 · {}", fmt_duration(duration_secs)),
+                    detail: if duration_estimated {
+                        format!("雨课堂视频 · 约 {}（估算时长）", fmt_duration(duration_secs))
+                    } else {
+                        format!("雨课堂视频 · {}", fmt_duration(duration_secs))
+                    },
                     video: Some(video),
                     extra,
                 });
@@ -386,9 +410,8 @@ impl PlatformAdapter for YuketangAdapter {
         Ok(result)
     }
 
-    fn watch_video(&self, ctx: &mut WatchCtx<'_>) -> Result<WatchOutcome> {
+    fn watch_video(&self, http: &HttpClient, ctx: &mut WatchCtx<'_>) -> Result<WatchOutcome> {
         let settings = ctx.settings;
-        let http = ykt_http(ctx.account, settings)?;
         require_ykt_cookie(&http)?;
         let base = ykt_base(ctx.account);
         let video = ctx.video;
@@ -414,9 +437,19 @@ impl PlatformAdapter for YuketangAdapter {
             let d = video.ctx("cdn_domain").unwrap_or("");
             if d.is_empty() { "ali-cdn.xuetangx.com".to_string() } else { d.to_string() }
         };
+        let estimated_duration = video.ctx("duration_estimated").map(|v| v == "1").unwrap_or(false);
 
         // 1) 读服务端进度，决定续播起点与是否已完成。
-        let progress_entry = ykt_get_progress(&http, &base, &user_id, &course_id, &classroom_id, &video_id, &uv_id)?;
+        let progress_lookup = ykt_get_progress(&http, &base, &user_id, &course_id, &classroom_id, &video_id, &uv_id)?;
+        let mut progress_unavailable: Option<String> = None;
+        let progress_entry = match progress_lookup {
+            ProgressLookup::Entry(v) => Some(v),
+            ProgressLookup::Empty => None,
+            ProgressLookup::Unavailable(reason) => {
+                progress_unavailable = Some(reason);
+                None
+            }
+        };
         let mut duration = ctx_duration;
         let mut start = 0.0f64;
         if let Some(entry) = progress_entry.as_ref().filter(|v| !v.is_null()) {
@@ -439,18 +472,28 @@ impl PlatformAdapter for YuketangAdapter {
                 .and_then(as_f64)
                 .or_else(|| entry.get("watch_length").and_then(as_f64))
                 .unwrap_or(0.0);
+        } else if progress_unavailable.is_some() {
+            // 进度接口不可用（如 ecut 学校域返回 SYSTEM USER NOT FOUND）：用本地已保存进度续播。
+            start = ctx.start_secs as f64;
         }
-        if duration <= 0.0 && !ccid.is_empty() {
-            if let Ok(u) = ykt_playurl(&http, &base, &classroom_id, &ccid, ctx.account) {
-                if let Some(d) = ykt_mp4_duration(&http, &u, &ykt_headers(&http, Some(&classroom_id)))
-                {
+        if duration <= 0.0 {
+            let saved_media_url = video.ctx("media_url").unwrap_or("").to_string();
+            let probe_url = if !saved_media_url.is_empty() {
+                Some(saved_media_url)
+            } else if !ccid.is_empty() {
+                ykt_playurl(&http, &base, &classroom_id, &ccid, ctx.account).ok()
+            } else {
+                None
+            };
+            if let Some(u) = probe_url {
+                if let Some(d) = ykt_mp4_duration(&http, &u, &ykt_headers(&http, Some(&classroom_id))) {
                     duration = d;
                 }
             }
         }
         if duration <= 0.0 {
             // 时长实在拿不到也照播：心跳仍上报，完成与否交平台判定，不再硬错中断整门课。
-            duration = 900.0;
+            duration = YKT_FALLBACK_DURATION;
         }
         if start >= duration {
             start = 0.0;
@@ -600,6 +643,7 @@ impl PlatformAdapter for YuketangAdapter {
         }
 
         // 3) 平台进度确认：completed==1 或 rate>0.95 才算完成。
+        //    学校部署若没有可用进度接口，不硬错也不假装完成：返回 paused + 明确说明，交用户网页核对。
         let mut last_rate = 0.0f64;
         let mut last_completed = false;
         let mut last_len = duration;
@@ -609,7 +653,7 @@ impl PlatformAdapter for YuketangAdapter {
                 return Err(CoreError::Cancelled);
             }
             match ykt_get_progress(&http, &base, &user_id, &course_id, &classroom_id, &video_id, &uv_id)? {
-                Some(entry) => {
+                ProgressLookup::Entry(entry) => {
                     last_rate = entry.get("rate").and_then(as_f64).unwrap_or(0.0);
                     last_completed = entry.get("completed").map(json_truthy).unwrap_or(false);
                     if let Some(l) = entry.get("video_length").and_then(as_f64) {
@@ -634,12 +678,34 @@ impl PlatformAdapter for YuketangAdapter {
                         break;
                     }
                 }
-                None => {
+                ProgressLookup::Unavailable(reason) => {
+                    progress_unavailable = Some(reason);
+                    break;
+                }
+                ProgressLookup::Empty => {
                     if i + 1 == polls {
                         break;
                     }
                 }
             }
+        }
+        if let Some(reason) = progress_unavailable {
+            on_progress(WatchProgress {
+                played_secs: progress.floor() as u64,
+                duration_secs: duration.round() as u64,
+                message: "心跳已全部发送；该部署进度查询接口不可用，无法自动确认完成".into(),
+            });
+            return Ok(WatchOutcome {
+                completed: false,
+                paused: true,
+                played_secs: progress.floor() as u64,
+                message: format!(
+                    "心跳已全部发送（{:.0}s{}），但该学校部署的进度查询接口不可用（{}），无法自动确认完成；请在雨课堂网页端核对是否已完成",
+                    progress,
+                    if estimated_duration { "，时长为估算值" } else { "" },
+                    reason
+                ),
+            });
         }
         Ok(WatchOutcome {
             completed: false,
@@ -671,10 +737,6 @@ fn ykt_domain(account: &AccountConfig) -> String {
 
 fn ykt_base(account: &AccountConfig) -> String {
     format!("https://{}", ykt_domain(account))
-}
-
-fn ykt_http(account: &AccountConfig, settings: &Settings) -> Result<HttpClient> {
-    HttpClient::new(account, &settings.proxy)
 }
 
 fn require_ykt_cookie(http: &HttpClient) -> Result<()> {
@@ -901,6 +963,14 @@ fn ykt_playurl(http: &HttpClient, base: &str, classroom_id: &str, ccid: &str, ac
     Err(CoreError::ApiChanged("雨课堂 playurl 响应结构无法识别".into()))
 }
 
+/// 雨课堂进度查询的三种结果：有记录 / 接口正常但无该视频记录 / 该部署不提供进度查询。
+#[derive(Debug)]
+enum ProgressLookup {
+    Entry(Value),
+    Empty,
+    Unavailable(String),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ykt_get_progress(
     http: &HttpClient,
@@ -910,7 +980,7 @@ fn ykt_get_progress(
     classroom_id: &str,
     video_id: &str,
     uv_id: &str,
-) -> Result<Option<Value>> {
+) -> Result<ProgressLookup> {
     let url = format!(
         "{base}/video-log/get_video_watch_progress/?cid={}&user_id={}&classroom_id={}&video_type=video&vtype=rate&video_id={}&snapshot=1&term=latest&uv_id={}",
         url_encode(course_id),
@@ -919,18 +989,44 @@ fn ykt_get_progress(
         url_encode(video_id),
         url_encode(uv_id)
     );
-    let v = ykt_get_json(http, &url, &ykt_headers(http, Some(classroom_id)))?;
-    let code = v.get("code").and_then(as_i64).unwrap_or(0);
-    if code != 0 {
-        let msg = v.get("errmsg").or_else(|| v.get("msg")).and_then(Value::as_str).unwrap_or("");
-        if code == 401 || code == 403 || msg.contains("登录") || msg.to_ascii_lowercase().contains("sessionid") {
-            return Err(CoreError::AuthExpired(format!("读取雨课堂视频进度：{msg}")));
+    let v = match ykt_get_json(http, &url, &ykt_headers(http, Some(classroom_id))) {
+        Ok(v) => v,
+        Err(e @ CoreError::AuthExpired(_)) | Err(e @ CoreError::CaptchaRequired(_)) => return Err(e),
+        // 有些学校部署直接 4xx/非 JSON（如 SYSTEM USER NOT FOUND）：视为该部署不提供进度查询，
+        // 不把整门课判死；鉴权/网络错误仍向上抛。
+        Err(CoreError::Api(m)) | Err(CoreError::ApiChanged(m)) => return Ok(ProgressLookup::Unavailable(m)),
+        Err(e) => return Err(e),
+    };
+    let code = v.get("code").and_then(as_i64);
+    let msg = v
+        .get("errmsg")
+        .or_else(|| v.get("msg"))
+        .or_else(|| v.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(code) = code {
+        if code != 0 {
+            if code == 401 || code == 403 || msg.contains("登录") || msg.to_ascii_lowercase().contains("sessionid") {
+                return Err(CoreError::AuthExpired(format!("读取雨课堂视频进度：{msg}")));
+            }
+            return Ok(ProgressLookup::Unavailable(format!("code={code} {msg}")));
         }
-        // 未选课/无进度记录时后端可能返回非 0 的 code：返回空，后续按从头开始处理。
-        return Ok(None);
+    } else if let Some(err_code) = v.get("error_code").and_then(as_i64) {
+        // 例如 ecut：{"msg":"SYSTEM USER NOT FOUND","error_code":40000}
+        return Ok(ProgressLookup::Unavailable(format!("error_code={err_code} {msg}")));
+    } else if v.get("data").is_none() {
+        return Ok(ProgressLookup::Unavailable(format!(
+            "响应缺少 data/code{}",
+            if msg.is_empty() { String::new() } else { format!("：{msg}") }
+        )));
     }
     let entry = v.get("data").and_then(|d| d.get(video_id)).cloned().unwrap_or(Value::Null);
-    if entry.is_null() { Ok(None) } else { Ok(Some(entry)) }
+    if entry.is_null() {
+        Ok(ProgressLookup::Empty)
+    } else {
+        Ok(ProgressLookup::Entry(entry))
+    }
 }
 
 fn ykt_send_heartbeats(http: &HttpClient, base: &str, classroom_id: &str, batch: &[Value]) -> Result<()> {
@@ -1063,34 +1159,107 @@ fn as_f64(v: &Value) -> Option<f64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-/// 从 mp4 字节流里找 moov/mvhd box 解析时长（秒）；moov 不在头部（非 faststart）时返回 None。
+fn read_u32_be(bytes: &[u8], off: usize) -> Option<u64> {
+    let b: [u8; 4] = bytes.get(off..off.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_be_bytes(b) as u64)
+}
+
+fn read_u64_be(bytes: &[u8], off: usize) -> Option<u64> {
+    let b: [u8; 8] = bytes.get(off..off.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_be_bytes(b))
+}
+
+/// 读一个 ISO BMFF box 头：返回 (头长度, 整 box 长度, 类型)。
+fn mp4_box_at(bytes: &[u8], offset: usize, end: usize) -> Option<(usize, u64, [u8; 4])> {
+    if offset.checked_add(8)? > end {
+        return None;
+    }
+    let typ: [u8; 4] = bytes.get(offset + 4..offset + 8)?.try_into().ok()?;
+    let size32 = read_u32_be(bytes, offset)?;
+    let (header_len, size) = match size32 {
+        1 => {
+            if offset.checked_add(16)? > end {
+                return None;
+            }
+            (16usize, read_u64_be(bytes, offset + 8)?)
+        }
+        0 => (8usize, (end - offset) as u64),
+        n => (8usize, n),
+    };
+    if size < header_len as u64 {
+        return None;
+    }
+    Some((header_len, size, typ))
+}
+
+fn parse_mvhd(payload: &[u8]) -> Option<f64> {
+    let version = *payload.first()?;
+    let (timescale, duration) = match version {
+        0 => (read_u32_be(payload, 12)?, read_u32_be(payload, 16)? as f64),
+        1 => (read_u32_be(payload, 20)?, read_u64_be(payload, 24)? as f64),
+        _ => return None,
+    };
+    if timescale == 0 {
+        return None;
+    }
+    let secs = duration / timescale as f64;
+    if secs.is_finite() && secs > 0.0 { Some(secs) } else { None }
+}
+
+/// 按 ISO BMFF box 结构解析 `ftyp → moov → mvhd`（支持 version 0/1 与 64 位 box size）。
+/// 只解析头部 Range 拿到的前缀；若 `mdat` 在 `moov` 之前（非 faststart）或 box 被截断返回 None，
+/// 不会因为 `mvhd` 字样偶然出现在媒体数据里而给出假时长，也不会越界 panic。
 fn mp4_duration_from_bytes(bytes: &[u8]) -> Option<f64> {
-    let i = bytes.windows(4).position(|w| w == b"mvhd")?;
-    let version = *bytes.get(i + 4)?;
-    let be32 = |o: usize| -> Option<u64> {
-        Some(u32::from_be_bytes(bytes[o..o + 4].try_into().ok()?) as u64)
-    };
-    let be64 = |o: usize| -> Option<u64> {
-        let mut b = [0u8; 8];
-        b.copy_from_slice(bytes.get(o..o + 8)?);
-        Some(u64::from_be_bytes(b))
-    };
-    let (ts, dur) = if version == 1 {
-        (be32(i + 24)?, be64(i + 28)? as f64)
-    } else {
-        (be32(i + 16)?, be32(i + 20)? as f64)
-    };
-    if ts > 0 { Some(dur / ts as f64) } else { None }
+    let end = bytes.len();
+    let mut offset = 0usize;
+    while offset.checked_add(8)? <= end {
+        let (header_len, size, typ) = mp4_box_at(bytes, offset, end)?;
+        let box_end_u64 = (offset as u64).checked_add(size)?;
+        if box_end_u64 > end as u64 {
+            return None; // 前缀被截断（moov 太大 / mdat 在前）
+        }
+        let box_end = box_end_u64 as usize;
+        if &typ == b"moov" {
+            let mut child = offset + header_len;
+            while child.checked_add(8)? <= box_end {
+                let (child_hdr, child_size, child_typ) = mp4_box_at(bytes, child, box_end)?;
+                let child_end_u64 = (child as u64).checked_add(child_size)?;
+                if child_end_u64 > box_end as u64 {
+                    return None;
+                }
+                let child_end = child_end_u64 as usize;
+                if &child_typ == b"mvhd" {
+                    return parse_mvhd(bytes.get(child + child_hdr..child_end)?);
+                }
+                child = child_end;
+            }
+            return None;
+        }
+        offset = box_end;
+    }
+    None
+}
+
+fn looks_like_mp4_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .map(|u| u.path().to_ascii_lowercase().ends_with(".mp4"))
+        .unwrap_or(false)
 }
 
 /// Range 取 mp4 前 1 MiB 解析时长；学校部署 leaf_info/playurl 常不给 duration，靠这里补。
+/// 只对路径以 `.mp4` 结尾的地址探测；请求不携带账号 Cookie，且硬上限 1MiB，CDN 忽略 Range 也不会拉整片。
 fn ykt_mp4_duration(http: &HttpClient, playurl: &str, hdrs: &[(String, String)]) -> Option<f64> {
+    if !looks_like_mp4_url(playurl) {
+        return None;
+    }
     let mut h: Vec<(&str, &str)> = hdrs
         .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("range"))
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     h.push(("Range", "bytes=0-1048575"));
-    let resp = http.get_retry(playurl, &h, 2).ok()?;
+    let resp = http.get_public_limited(playurl, &h, 1_048_576).ok()?;
     if !resp.ok() {
         return None;
     }
@@ -1144,22 +1313,6 @@ mod tests {
 
     #[test]
     fn heartbeat_event_shape() {
-        let video = VideoTask::default();
-        let c = Course::default();
-        let a = AccountConfig::new(Platform::Yuketang, "x", "");
-        let s = Settings::default();
-        let cancel = crate::cancel::CancelToken::new();
-        let mut cb = |_: WatchProgress| {};
-        let ctx = WatchCtx {
-            account: &a,
-            settings: &s,
-            course: &c,
-            video: &video,
-            start_secs: 0,
-            max_additional_secs: None,
-            cancel: &cancel,
-            on_progress: &mut cb,
-        };
         let ev = build_heartbeat_event("heartbeat", 10.0, 1791625805000, 2, 5.0, 2.0, "3001001_ab12",
             "cdn.example.invalid", "1000001", "5001001", "12345678", "9001", "3001001", "cc_demo_001", 600.0,
         );
@@ -1173,5 +1326,74 @@ mod tests {
         assert_eq!(ev["i"], 5);
         assert_eq!(ev["cc"], "cc_demo_001");
         assert_eq!(ev["pg"], "3001001_ab12");
+    }
+
+    fn box_bytes(typ: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8 + payload.len());
+        v.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        v.extend_from_slice(typ);
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn mvhd_v0(timescale: u32, duration: u32) -> Vec<u8> {
+        let mut p = vec![0u8; 4 + 4 + 4 + 4 + 4 + 80]; // version/flags + creation + mod + timescale + duration + rest
+        p[12..16].copy_from_slice(&timescale.to_be_bytes());
+        p[16..20].copy_from_slice(&duration.to_be_bytes());
+        box_bytes(b"mvhd", &p)
+    }
+
+    fn mvhd_v1(timescale: u32, duration: u64) -> Vec<u8> {
+        let mut p = vec![0u8; 4 + 8 + 8 + 4 + 8 + 80];
+        p[0] = 1;
+        p[20..24].copy_from_slice(&timescale.to_be_bytes());
+        p[24..32].copy_from_slice(&duration.to_be_bytes());
+        box_bytes(b"mvhd", &p)
+    }
+
+    #[test]
+    fn mp4_mvhd_parser_v0_v1_and_faststart() {
+        let ftyp = box_bytes(b"ftyp", b"isom\0\0\0\0isom");
+        let mut file = ftyp.clone();
+        file.extend(box_bytes(b"moov", &mvhd_v0(1000, 891_000)));
+        file.extend(box_bytes(b"mdat", &[0u8; 32]));
+        assert_eq!(mp4_duration_from_bytes(&file), Some(891.0));
+
+        let mut file_v1 = ftyp;
+        file_v1.extend(box_bytes(b"moov", &mvhd_v1(90_000, 80_100_000)));
+        assert_eq!(mp4_duration_from_bytes(&file_v1), Some(890.0));
+    }
+
+    #[test]
+    fn mp4_parser_rejects_non_faststart_bogus_and_truncated() {
+        // mdat 在 moov 之前、但整个文件仍在探测窗口内：按 box 遍历仍能找到 moov；
+        // 若探测前缀在 moov 之前被截断（真正的大文件非 faststart 情况），返回 None。
+        let mut moov_at_end = box_bytes(b"ftyp", b"isom\0\0\0\0isom");
+        moov_at_end.extend(box_bytes(b"mdat", &[0u8; 64]));
+        moov_at_end.extend(box_bytes(b"moov", &mvhd_v0(1000, 600_000)));
+        assert_eq!(mp4_duration_from_bytes(&moov_at_end), Some(600.0));
+        let prefix_before_moov = &moov_at_end[..moov_at_end.len() - 110];
+        assert_eq!(mp4_duration_from_bytes(prefix_before_moov), None);
+        // mdat 里偶然出现 "mvhd" 字样不能误判
+        let mut bogus = box_bytes(b"ftyp", b"isom\0\0\0\0isom");
+        bogus.extend(box_bytes(b"mdat", b"junk mvhd junk"));
+        assert_eq!(mp4_duration_from_bytes(&bogus), None);
+        // 截断：不能 panic，返回 None
+        let mut full = box_bytes(b"ftyp", b"isom\0\0\0\0isom");
+        full.extend(box_bytes(b"moov", &mvhd_v0(1000, 600_000)));
+        for cut in 0..full.len() {
+            assert_eq!(mp4_duration_from_bytes(&full[..cut]), None, "cut={cut}");
+        }
+        // timescale = 0 无效
+        let bad = box_bytes(b"moov", &mvhd_v0(0, 1000));
+        assert_eq!(mp4_duration_from_bytes(&bad), None);
+    }
+
+    #[test]
+    fn only_mp4_urls_are_probed() {
+        assert!(looks_like_mp4_url("https://cdn.example.com/a/b.mp4?sign=abc"));
+        assert!(looks_like_mp4_url("https://cdn.example.com/a/b.MP4"));
+        assert!(!looks_like_mp4_url("https://cdn.example.com/a/b.m3u8?sign=.mp4"));
+        assert!(!looks_like_mp4_url("not a url"));
     }
 }

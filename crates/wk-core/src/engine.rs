@@ -1,7 +1,7 @@
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, Result};
 use crate::model::*;
-use crate::platform::{adapter_for, WatchCtx, WatchProgress};
+use crate::platform::{AccountSession, WatchProgress};
 use crate::storage::{Paths, ProgressStore};
 use chrono::{Local, Timelike};
 use std::collections::VecDeque;
@@ -236,16 +236,19 @@ fn run_account_inner(
         stats.cancelled = true;
         return Err(CoreError::Cancelled);
     }
-    let adapter = adapter_for(account.platform);
-    let session = adapter.check_session(account, settings)?;
+    // 账号级会话：本次 run 内所有 HTTP 调用共享同一个 HttpClient/CookieJar，
+    // 逐跳 Set-Cookie（route、会话刷新等）在 check/list/load/watch 之间持续累积；
+    // 不同账号各自一个 AccountSession，互不串扰。run 结束即弃，不写回 config。
+    let session = AccountSession::new(account, settings)?;
+    let session_info = session.check_session()?;
     let _ = tx.send(EngineEvent::AccountNotice {
         account_id: account.id.clone(),
         level: LogLevel::Success,
-        message: format!("登录有效：{}", session.message),
+        message: format!("登录有效：{}", session_info.message),
     });
 
     let plans: Vec<CoursePlan> = if plan.courses.is_empty() {
-        let courses = adapter.list_courses(account, settings)?;
+        let courses = session.list_courses()?;
         if courses.is_empty() {
             let _ = tx.send(EngineEvent::AccountNotice {
                 account_id: account.id.clone(),
@@ -270,7 +273,7 @@ fn run_account_inner(
             stats.cancelled = true;
             return Ok(());
         }
-        let loaded = adapter.load_course(account, settings, &cp.course)?;
+        let loaded = session.load_course(&cp.course)?;
         let video_count: usize = loaded
             .chapters
             .iter()
@@ -429,17 +432,14 @@ fn run_account_inner(
                         message: p.message,
                     });
                 };
-                let mut wctx = WatchCtx {
-                    account,
-                    settings,
-                    course: &loaded,
+                let result = session.watch_video(
+                    &loaded,
                     video,
                     start_secs,
-                    max_additional_secs: remaining_budget,
+                    remaining_budget,
                     cancel,
-                    on_progress: &mut on_progress,
-                };
-                let result = adapter.watch_video(&mut wctx);
+                    &mut on_progress,
+                );
                 drop(on_progress);
                 match result {
                     Ok(outcome) => {

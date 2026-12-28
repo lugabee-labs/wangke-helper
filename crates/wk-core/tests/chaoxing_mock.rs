@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use wk_core::platform::{adapter_for, WatchCtx, WatchProgress};
+use wk_core::platform::WatchProgress;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wk_core::*;
 
 fn build_marg() -> Value {
@@ -38,14 +39,22 @@ fn build_marg() -> Value {
 fn chaoxing_full_mock_flow() {
     let logs: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::new(Mutex::new(Vec::new()));
     let logs2 = logs.clone();
+    let base_calls = Arc::new(AtomicUsize::new(0));
     let server = start_mock(move |req: &MockRequest| {
         let path = req.path();
         let q = req.query();
+        if path != "/base" {
+            assert!(req.headers.get("cookie").map(|c| c.contains("cx_run=keepme")).unwrap_or(false), "session cookie missing on {}", req.target);
+        }
         match (req.method.as_str(), path) {
-            ("GET", "/base") => MockResponse::html(
-                r#"<html><body><span class="zt_u_name">测试同学</span>
-                <a name="课程" dataurl="https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata?courseType=1">课程</a></body></html>"#,
-            ),
+            ("GET", "/base") => {
+                let n = base_calls.fetch_add(1, Ordering::SeqCst);
+                let resp = MockResponse::html(
+                    r#"<html><body><span class="zt_u_name">测试同学</span>
+                    <a name="课程" dataurl="https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata?courseType=1">课程</a></body></html>"#,
+                );
+                if n == 0 { resp.header("Set-Cookie", "cx_run=keepme; Path=/") } else { resp }
+            }
             ("GET", "/mooc2-ans/visit/courselistdata") => MockResponse::html(
                 r#"<html><body><input id="courseFolderId" value="0"><input id="searchInput" value=""><input id="single" value="0"><input id="superstarClass" value="0"><input id="isFirefly" value="0"><input id="filterFid" value=""><div id="myLearn" coursetype="1"></div></body></html>"#,
             ),
@@ -107,15 +116,17 @@ fn chaoxing_full_mock_flow() {
         request_gap_ms: 0,
         ..Default::default()
     };
-    let adapter = adapter_for(Platform::Chaoxing);
-    let info = adapter.check_session(&account, &settings).expect("check_session");
+    // 同一个 AccountSession 贯穿 check → list → load → watch：
+    // /base 只在第一次响应里下发 cx_run=keepme，后续所有请求都要求带着它。
+    let session = AccountSession::new(&account, &settings).expect("session");
+    let info = session.check_session().expect("check_session");
     assert!(info.ok);
     assert_eq!(info.user_name.as_deref(), Some("测试同学"));
 
-    let courses = adapter.list_courses(&account, &settings).expect("list_courses");
+    let courses = session.list_courses().expect("list_courses");
     assert_eq!(courses.len(), 1);
     assert_eq!(courses[0].name, "测试课程");
-    let loaded = adapter.load_course(&account, &settings, &courses[0]).expect("load_course");
+    let loaded = session.load_course(&courses[0]).expect("load_course");
     assert_eq!(loaded.chapters.len(), 2);
     assert!(loaded.chapters[1].tasks.is_empty(), "done chapter is skipped");
     let ch = &loaded.chapters[0];
@@ -131,18 +142,8 @@ fn chaoxing_full_mock_flow() {
     let mut on_progress = |p: WatchProgress| {
         if p.played_secs >= 1 { seen_update = true; }
     };
-    let mut ctx = WatchCtx {
-        account: &account,
-        settings: &settings,
-        course: &loaded,
-        video: &video,
-        start_secs: 0,
-        max_additional_secs: None,
-        cancel: &cancel,
-        on_progress: &mut on_progress,
-    };
     let t0 = Instant::now();
-    let outcome = adapter.watch_video(&mut ctx).expect("watch_video");
+    let outcome = session.watch_video(&loaded, &video, 0, None, &cancel, &mut on_progress).expect("watch_video");
     assert!(outcome.completed, "expected completed, got {}", outcome.message);
     assert!(t0.elapsed() >= Duration::from_millis(1900), "must follow real clock");
     drop(on_progress);
@@ -159,13 +160,22 @@ fn chaoxing_full_mock_flow() {
 
 #[test]
 fn chaoxing_engine_end_to_end_and_local_resume() {
+    let base_calls = Arc::new(AtomicUsize::new(0));
+    let base_calls_reset = base_calls.clone();
     let server = start_mock(move |req: &MockRequest| {
         let path = req.path();
         let q = req.query();
+        if path != "/base" {
+            assert!(req.headers.get("cookie").map(|c| c.contains("cx_run=keepme")).unwrap_or(false), "session cookie missing on {}", req.target);
+        }
         match (req.method.as_str(), path) {
-            ("GET", "/base") => MockResponse::html(
-                r#"<html><body><span class="zt_u_name">测试同学</span><a name="课程" dataurl="https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata?courseType=1">课程</a></body></html>"#,
-            ),
+            ("GET", "/base") => {
+                let n = base_calls.fetch_add(1, Ordering::SeqCst);
+                let resp = MockResponse::html(
+                    r#"<html><body><span class="zt_u_name">测试同学</span><a name="课程" dataurl="https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata?courseType=1">课程</a></body></html>"#,
+                );
+                if n == 0 { resp.header("Set-Cookie", "cx_run=keepme; Path=/") } else { resp }
+            }
             ("GET", "/mooc2-ans/visit/courselistdata") => MockResponse::html(
                 r#"<input id="courseFolderId" value="0"><input id="searchInput" value=""><input id="single" value="0"><input id="superstarClass" value="0"><input id="isFirefly" value="0"><input id="filterFid" value=""><div id="myLearn" coursetype="1"></div>"#,
             ),
@@ -238,6 +248,8 @@ fn chaoxing_engine_end_to_end_and_local_resume() {
     assert!(persisted.entries_snapshot()[&video_key].played_secs >= 2);
 
     // 第二次：平台仍返回未完成，但本地记录已完成应跳过，不再耗时心跳。
+    // 第二次 run 是全新账号会话：mock 也模拟新会话首次 /base 重新下发 cx_run cookie。
+    base_calls_reset.store(0, Ordering::SeqCst);
     let handle2 = Engine::start(&paths, request, settings);
     let mut ev2 = Vec::new();
     loop {

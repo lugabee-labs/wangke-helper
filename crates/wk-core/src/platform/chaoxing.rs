@@ -30,8 +30,7 @@ impl PlatformAdapter for ChaoxingAdapter {
         Platform::Chaoxing
     }
 
-    fn check_session(&self, account: &AccountConfig, settings: &Settings) -> Result<SessionInfo> {
-        let http = HttpClient::new(account, &settings.proxy)?;
+    fn check_session(&self, http: &HttpClient, _account: &AccountConfig, _settings: &Settings) -> Result<SessionInfo> {
         let uid = require_uid(&http)?;
         let url = format!("{I_CHAOXING}/base?t={}", now_ms());
         let resp = http.get(
@@ -82,8 +81,7 @@ impl PlatformAdapter for ChaoxingAdapter {
         })
     }
 
-    fn list_courses(&self, account: &AccountConfig, settings: &Settings) -> Result<Vec<Course>> {
-        let http = HttpClient::new(account, &settings.proxy)?;
+    fn list_courses(&self, http: &HttpClient, _account: &AccountConfig, _settings: &Settings) -> Result<Vec<Course>> {
         let _uid = require_uid(&http)?;
         let meta_url = format!("{I_CHAOXING}/base?t={}", now_ms());
         let meta = http.get_retry(
@@ -259,8 +257,7 @@ impl PlatformAdapter for ChaoxingAdapter {
         Ok(courses)
     }
 
-    fn load_course(&self, account: &AccountConfig, settings: &Settings, course: &Course) -> Result<Course> {
-        let http = HttpClient::new(account, &settings.proxy)?;
+    fn load_course(&self, http: &HttpClient, _account: &AccountConfig, settings: &Settings, course: &Course) -> Result<Course> {
         let _uid = require_uid(&http)?;
         let entry_url = course
             .extra
@@ -281,17 +278,6 @@ impl PlatformAdapter for ChaoxingAdapter {
             ],
             3,
         )?;
-        if std::env::var("WK_DBG").is_ok() {
-            let jar = http.jar();
-            eprintln!(
-                "[dbg] jar={} entries config_len={} header_len={} uid={:?} fid={:?}",
-                jar.entries().len(),
-                account.cookies.len(),
-                jar.header_value().len(),
-                jar.get("_uid"),
-                jar.get("fid")
-            );
-        }
         guard_response(&meta, "打开学习通课程首页")?;
         let hidden = hidden_inputs(&meta.text);
         let mut query: BTreeMap<String, String> = BTreeMap::new();
@@ -477,11 +463,9 @@ impl PlatformAdapter for ChaoxingAdapter {
         Ok(result)
     }
 
-    fn watch_video(&self, ctx: &mut WatchCtx<'_>) -> Result<WatchOutcome> {
+    fn watch_video(&self, http: &HttpClient, ctx: &mut WatchCtx<'_>) -> Result<WatchOutcome> {
         let video = ctx.video;
-        let account = ctx.account;
         let settings = ctx.settings;
-        let http = HttpClient::new(account, &settings.proxy)?;
         let _ = require_uid(&http)?;
         let get_ctx = |key: &str| -> Result<String> {
             video

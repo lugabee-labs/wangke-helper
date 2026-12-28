@@ -3728,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "wk-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -3740,12 +3740,13 @@ dependencies = [
 
 [[package]]
 name = "wk-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
  "chrono",
+ "encoding_rs",
  "md5",
  "percent-encoding",
  "rand",

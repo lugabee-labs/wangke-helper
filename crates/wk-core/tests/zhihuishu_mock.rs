@@ -5,7 +5,7 @@ use common::{start_mock, MockRequest, MockResponse};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use wk_core::platform::{adapter_for, WatchCtx, WatchProgress};
+use wk_core::platform::WatchProgress;
 use wk_core::*;
 
 type AesDec = cbc::Decryptor<aes::Aes128>;
@@ -126,13 +126,13 @@ fn zhihuishu_shared_course_mock_flow() {
         request_gap_ms: 0,
         ..Default::default()
     };
-    let adapter = adapter_for(Platform::Zhihuishu);
-    let info = adapter.check_session(&account, &settings).expect("check_session");
+    let session = AccountSession::new(&account, &settings).expect("session");
+    let info = session.check_session().expect("check_session");
     assert_eq!(info.user_name.as_deref(), Some("测试同学"));
-    let courses = adapter.list_courses(&account, &settings).expect("list_courses");
+    let courses = session.list_courses().expect("list_courses");
     assert_eq!(courses.len(), 1);
     assert_eq!(courses[0].name, "示例共享课·马克思主义基本原理");
-    let loaded = adapter.load_course(&account, &settings, &courses[0]).expect("load_course");
+    let loaded = session.load_course(&courses[0]).expect("load_course");
     assert_eq!(loaded.chapters.len(), 1);
     let video = loaded.chapters[0].tasks[0].video.clone().expect("video");
     assert_eq!(video.duration_secs, 2);
@@ -143,11 +143,7 @@ fn zhihuishu_shared_course_mock_flow() {
     let mut updates: Vec<u64> = Vec::new();
     {
         let mut on_progress = |p: WatchProgress| updates.push(p.played_secs);
-        let mut ctx = WatchCtx {
-            account: &account, settings: &settings, course: &loaded, video: &video,
-            start_secs: 0, max_additional_secs: None, cancel: &cancel, on_progress: &mut on_progress,
-        };
-        let outcome = adapter.watch_video(&mut ctx).expect("watch_video");
+        let outcome = session.watch_video(&loaded, &video, 0, None, &cancel, &mut on_progress).expect("watch_video");
         assert!(outcome.completed, "expected completed: {}", outcome.message);
     }
     assert!(!updates.is_empty());

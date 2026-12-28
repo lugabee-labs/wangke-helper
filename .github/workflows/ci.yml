@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-test-and-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Run tests (unit + mock end-to-end)
+        run: cargo test --workspace --locked -j 2
+      - name: Build release with static CRT
+        run: cargo build --release -p wk-app --locked -j 2
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+      - name: Smoke test clean extraction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          Copy-Item target/release/wangke.exe smoke/wangke.exe
+          & ./smoke/wangke.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "version failed" }
+          & ./smoke/wangke.exe --smoke
+          if ($LASTEXITCODE -ne 0) { throw "smoke failed" }
+          if (-not (Test-Path smoke/config.json)) { throw "config.json not created next to exe" }

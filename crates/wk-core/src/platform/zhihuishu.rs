@@ -35,8 +35,7 @@ impl PlatformAdapter for ZhihuishuAdapter {
         Platform::Zhihuishu
     }
 
-    fn check_session(&self, account: &AccountConfig, settings: &Settings) -> Result<SessionInfo> {
-        let http = zhs_http(account, settings)?;
+    fn check_session(&self, http: &HttpClient, _account: &AccountConfig, _settings: &Settings) -> Result<SessionInfo> {
         let (uuid, _uid, real_name) = zhs_identity(&http)?;
         let v = zhs_home_post(
             &http,
@@ -54,8 +53,7 @@ impl PlatformAdapter for ZhihuishuAdapter {
         })
     }
 
-    fn list_courses(&self, account: &AccountConfig, settings: &Settings) -> Result<Vec<Course>> {
-        let http = zhs_http(account, settings)?;
+    fn list_courses(&self, http: &HttpClient, _account: &AccountConfig, _settings: &Settings) -> Result<Vec<Course>> {
         let _ = zhs_identity(&http)?;
         let mut courses = Vec::new();
         let mut page = 1u32;
@@ -131,8 +129,7 @@ impl PlatformAdapter for ZhihuishuAdapter {
         Ok(courses)
     }
 
-    fn load_course(&self, account: &AccountConfig, settings: &Settings, course: &Course) -> Result<Course> {
-        let http = zhs_http(account, settings)?;
+    fn load_course(&self, http: &HttpClient, _account: &AccountConfig, settings: &Settings, course: &Course) -> Result<Course> {
         let _ = zhs_identity(&http)?;
         let rac = course
             .extra
@@ -330,9 +327,8 @@ impl PlatformAdapter for ZhihuishuAdapter {
         Ok(result)
     }
 
-    fn watch_video(&self, ctx: &mut WatchCtx<'_>) -> Result<WatchOutcome> {
+    fn watch_video(&self, http: &HttpClient, ctx: &mut WatchCtx<'_>) -> Result<WatchOutcome> {
         let settings = ctx.settings;
-        let http = zhs_http(ctx.account, settings)?;
         let (uuid, _uid, _name) = zhs_identity(&http)?;
         let video = ctx.video;
         let field = |key: &str| -> Result<String> {
@@ -572,10 +568,6 @@ impl PlatformAdapter for ZhihuishuAdapter {
 // ---------------------------------------------------------------------------
 // 协议实现
 // ---------------------------------------------------------------------------
-
-fn zhs_http(account: &AccountConfig, settings: &Settings) -> Result<HttpClient> {
-    HttpClient::new(account, &settings.proxy)
-}
 
 fn zhs_identity(http: &HttpClient) -> Result<(String, Option<String>, Option<String>)> {
     let raw = http.cookie("CASLOGC").ok_or_else(|| {

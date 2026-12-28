@@ -2,7 +2,7 @@
 
 ## 一、安装与启动
 
-1. 解压 `wangke-helper-v0.1.0-win64.zip` 到任意目录（建议 `D:\Tools\wangke` 这类非系统盘路径）。
+1. 解压 `wangke-helper-v0.2.0-win64.zip` 到任意目录（建议 `D:\Tools\wangke` 这类非系统盘路径）。
 2. 双击 `wangke.exe`。首次运行会在 exe 旁边生成：
    - `config.json`（账号与设置，含 Cookie 明文，请勿外传）
    - `data\progress.json`（本地进度 / 每日学习时长）

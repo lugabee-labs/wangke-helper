@@ -20,8 +20,8 @@ pub use engine::{Engine, EngineHandle};
 pub use error::{CoreError, Result};
 pub use model::*;
 pub use platform::{
-    adapter_for, fetch_course, fetch_courses, probe_account, PlatformAdapter, WatchCtx, WatchOutcome,
-    WatchProgress,
+    adapter_for, fetch_course, fetch_courses, probe_account, AccountSession, PlatformAdapter, WatchCtx,
+    WatchOutcome, WatchProgress,
 };
 pub use storage::{save_config, Paths, ProgressStore};
 

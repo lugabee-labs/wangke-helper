@@ -1,5 +1,17 @@
 # Release 记录
 
+## v0.2.0（2026-12-28）
+
+- GitHub Release：<https://github.com/lugabee-labs/wangke-helper/releases/tag/v0.2.0>（随本次推送创建）
+- 发布包：`dist/wangke-helper-v0.2.0-win64.zip`（3,885,546 字节）
+- 发布包 SHA256：`2d6293eca500b74e9a3f2203b2c27afb01d18d3ed843471863a8f916ffe48bf3`
+- `wangke.exe`（8,763,904 字节）SHA256：`5b7c5e520792f34e33cc30695f098f4d944fc3b6b55a66271d0b6e68de5f274f`
+- 变更摘要：
+  - 合并 PR #4（#1 学习通跳转链逐跳 Set-Cookie、#2 雨课堂学校域时长/课名/昵称）并修正审核发现：严格重定向语义、`media_url` 探测、`media=null` 兜底标注、无进度接口返回 paused 而非伪装完成、无 Cookie 受限 CDN 探测、严格 mp4 box 解析、移除调试输出与硬编码示例。
+  - 实现 #3：`AccountSession` 账号级 run 会话共享 `HttpClient`/CookieJar；回退 PR 中有进度覆盖风险的多 EngineHandle 提交。
+  - 版本 0.2.0；测试 36/36；新增 CI workflow、CHANGELOG、http_redirect 测试与学校域回归测试。
+- 复验：`build.ps1 -Jobs 2` 测试全绿、静态 CRT release 构建成功、干净目录 smoke 成功；zip 解压到含中文与空格的路径后 `--version`/`--smoke`/`--headless` 退出码符合预期；PE 检查仅系统 DLL。
+
 ## v0.1.0（2026-12-28）
 
 - GitHub 仓库：<https://github.com/lugabee-labs/wangke-helper>

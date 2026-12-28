@@ -29,7 +29,7 @@ $exe = Join-Path $Root 'target\release\wangke.exe'
 if (-not (Test-Path $exe)) { throw "missing $exe" }
 
 $version = (Select-String -Path (Join-Path $Root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-if (-not $version) { $version = '0.1.0' }
+if (-not $version) { $version = '0.2.0' }
 $dist = Join-Path $Root 'dist'
 $pkgName = "wangke-helper-v$version-win64"
 $stage = Join-Path $dist $pkgName

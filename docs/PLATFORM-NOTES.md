@@ -2,7 +2,21 @@
 
 > 对应代码：`crates/wk-core/src/platform/{chaoxing,zhihuishu,yuketang}.rs`。
 > 取证材料与脱敏 fixture 在 `docs/research/`，上游来源索引见 `docs/research/upstream/*/_sources.md`。
-> **所有实现仅用本地 mock 回放验证，未使用真实账号联网联调。** 平台改版时以下端点/字段是首先要检查的地方。
+> **自动化验收仅用本地 mock 回放；v0.2.0 的 #1/#2 修复来自真实账号反馈与 PR #4 的实测记录（见 GitHub issue #1/#2），维护者本人未再复跑真实账号。** 平台改版时以下端点/字段是首先要检查的地方。
+
+## v0.2.0 关键变更（覆盖以下旧描述）
+
+- **HTTP 层（`http.rs`）**：
+  - 手工逐跳跟重定向（`redirect::Policy::none()` + 循环）：每一跳先合并 `Set-Cookie` 到本账号 `CookieJar` 再发下一跳；只有 301/302/303/307/308 且带 `Location` 才跟；301/302/303（HEAD 除外）转 GET 丢 body，307/308 保留方法与 body；300/304/305/306 原样返回；Location 按当前 URL 解析并继续走 `base_url` 测试覆盖；最多 12 跳，超过返回明确 `Network` 错误。
+  - 响应体保留原始 `bytes`；`text` 按 `Content-Type` charset 解码（`encoding_rs`，支持 GBK/GB18030，缺省 UTF-8 替换非法字节、去 UTF-8 BOM）。
+  - `HttpClient::get_public_limited(url, headers, max_bytes)`：用于 CDN mp4 探测，**不发送 Cookie** 且最多读 `max_bytes`（即便 CDN 忽略 Range 返回整片也不会拉进内存/泄露 sessionid）。
+- **账号级会话（#3，`AccountSession`）**：适配器 trait 改为显式接收 `&HttpClient`（适配器无状态）；`AccountSession::new(account, settings)` 持有账号的 `HttpClient`（含 CookieJar）+ 配置快照，`check_session → list_courses → load_course → watch_video` 全程共享同一 jar，run 结束即弃且不写回 `config.json`。引擎每个账号一个 `AccountSession`；GUI 的 `probe_account`/`fetch_courses`/`fetch_course` 仍是一次性会话包装。
+- **雨课堂学校域（#2，`yuketang.rs`）**：
+  - `check_session` 昵称按 `nickname → name → realname` 取第一个 trim 后非空；
+  - `list_courses` 课程名优先内嵌 `course.name`，回退外层 `name`/`course_name`；
+  - `load_course` 时长来源依次：API `duration`/进度 `video_length` → `playurl` 或已有 `media_url` 的 mp4 `Range` 探测（严格 ISO BMFF `moov/mvhd` box 解析，支持 v0/v1；只对路径 `.mp4` 的 URL；最多读 1MiB）→ `media.size / 100000`（clamp 60–7200s，context `duration_source=size_estimate`）→ 900s 兜底（`duration_source=fallback`）。context 写入 `duration_source` 与 `duration_estimated=1`，任务 detail 标注“估算时长”；
+  - `watch_video` 同样可做 mp4 探测/900s 兜底，绝不因时长未知直接 `Err` 中断整门课；进度查询封装为 `ProgressLookup::{Entry, Empty, Unavailable}`：遇到 `SYSTEM USER NOT FOUND / error_code=40000`、无 `code/data`、HTTP 4xx 等非鉴权错误视为该部署不提供进度查询——开始用本地 `start_secs` 续播，发完心跳后返回 `paused=true`（引擎记为 skipped 不计失败），消息明确写“进度查询接口不可用，无法自动确认完成，请在雨课堂网页端核对”，**不伪造 completed**；`media=null` 时在 `load_course` 阶段就落到 900s 兜底并标注估算。
+- **已移除**：PR 中的 `WK_DBG` 调试输出、硬编码个人路径/课程 ID 的示例；`examples/cx_check.rs`/`ykt_check.rs` 改用 `AccountSession` 与命令行/环境变量配置（`WANKE_CONFIG`/`WANKE_ACCOUNT`/`WANKE_COURSE`/`WANKE_LIMIT`）。
 
 ## 学习通（超星）— `chaoxing.rs`
 
