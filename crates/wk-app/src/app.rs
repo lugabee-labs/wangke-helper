@@ -113,6 +113,8 @@ pub struct WangkeApp {
     show_add: bool,
     draft: AccountDraft,
     engines: Vec<EngineHandle>,
+    /// run_id → 本次 run 预留/占用的账号 id；RunFinished 时兜底释放 running_accounts。
+    run_accounts: HashMap<String, Vec<String>>,
     run_tasks: Vec<RunTaskUi>,
     logs: Vec<LogEntry>,
     last_summary: Option<RunSummary>,
@@ -144,7 +146,7 @@ impl WangkeApp {
         let (bg_tx, bg_rx) = mpsc::channel();
         let mut app = Self {
             paths, config, page: Page::Accounts, bg_tx, bg_rx, probe: HashMap::new(), courses_ui: HashMap::new(),
-            selected_account: None, show_add: false, draft: AccountDraft::default(), engines: Vec::new(), run_tasks: Vec::new(),
+            selected_account: None, show_add: false, draft: AccountDraft::default(), engines: Vec::new(), run_accounts: HashMap::new(), run_tasks: Vec::new(),
             logs: Vec::new(), last_summary: None, running_accounts: HashSet::new(), toast: None, fonts_loaded: loaded,
             request_repaint_until: None, help_open: HelpSection::Start,
         };
@@ -370,7 +372,12 @@ impl WangkeApp {
                 self.push_log(if failed > 0 || cancelled { LogLevel::Warn } else { LogLevel::Success },
                     &format!("[{account_name}] 结束：完成 {completed}，失败 {failed}，跳过 {skipped}{}", if cancelled { "，已停止" } else { "" }));
             }
-            EngineEvent::RunFinished { summary, cancelled, .. } => {
+            EngineEvent::RunFinished { run_id, summary, cancelled } => {
+                // 正常路径 AccountFinished 已逐账号释放；这里兜底释放本 run 预留但未走到
+                // AccountFinished 的账号（例如线程启动失败/通道异常）。
+                if let Some(ids) = self.run_accounts.remove(&run_id) {
+                    for id in ids { self.running_accounts.remove(&id); }
+                }
                 let text = format!("运行结束：完成 {}，失败 {}，跳过 {}，账号异常 {}{}", summary.completed, summary.failed, summary.skipped, summary.accounts_failed, if cancelled { "（手动停止）" } else { "" });
                 self.push_log(if cancelled { LogLevel::Warn } else if summary.failed > 0 || summary.accounts_failed > 0 { LogLevel::Error } else { LogLevel::Success }, &text);
                 self.toast = Some(Toast { text, error: summary.failed > 0 || summary.accounts_failed > 0, at: Instant::now() });
@@ -390,10 +397,13 @@ impl WangkeApp {
     fn start_plans(&mut self, ctx: &egui::Context, accounts: Vec<AccountPlan>) {
         if accounts.is_empty() { self.toast = Some(Toast { text: "没有可运行的账号或任务".into(), error: true, at: Instant::now() }); return; }
         // 账号相对独立：不同账号的 run 并存；同账号重复启动才拦。
+        // 关键：在创建 EngineHandle 之前就把账号 id 预留进 running_accounts，
+        // 否则连点两次“开始”时 AccountStarted 事件尚未轮询到，会重复启动同一账号。
         let mut fresh: Vec<AccountPlan> = Vec::new();
         let mut dup: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         for p in accounts {
-            if self.running_accounts.contains(&p.account.id) {
+            if !seen.insert(p.account.id.clone()) || self.running_accounts.contains(&p.account.id) {
                 dup.push(p.account.name.clone());
             } else {
                 fresh.push(p);
@@ -403,9 +413,21 @@ impl WangkeApp {
             self.toast = Some(Toast { text: format!("{} 已在运行中", dup.join("、")), error: false, at: Instant::now() });
             return;
         }
+        if !dup.is_empty() {
+            self.push_log(LogLevel::Warn, &format!("{} 已在运行中，本次跳过；其余账号继续启动", dup.join("、")));
+        }
+        // 没有任何活动 run 时，这是一轮全新运行：清理上一轮的任务卡片；
+        // 已有 run 在跑时（追加启动其他账号）必须保留正在刷的任务列表。
+        if self.engines.is_empty() {
+            self.run_tasks.clear();
+            self.last_summary = None;
+        }
         let n = fresh.len();
+        let fresh_ids: Vec<String> = fresh.iter().map(|p| p.account.id.clone()).collect();
+        for id in &fresh_ids { self.running_accounts.insert(id.clone()); }
         self.push_log(LogLevel::Info, &format!("====== 启动运行（{n} 个账号）======"));
         let handle = Engine::start(&self.paths, RunRequest { accounts: fresh }, self.config.settings.clone());
+        self.run_accounts.insert(handle.run_id.clone(), fresh_ids);
         self.engines.push(handle);
         self.page = Page::Run;
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -443,7 +465,7 @@ impl WangkeApp {
     }
 
     fn remove_account(&mut self, id: &str) {
-        if !self.engines.is_empty() { self.toast = Some(Toast { text: "运行期间不能删除账号，请先停止任务".into(), error: false, at: Instant::now() }); return; }
+        if self.running_accounts.contains(id) { self.toast = Some(Toast { text: "该账号正在运行，请先停止它的任务".into(), error: false, at: Instant::now() }); return; }
         if let Some(pos) = self.config.accounts.iter().position(|a| a.id == id) {
             let acc = self.config.accounts.remove(pos);
             self.probe.remove(id); self.courses_ui.remove(id);
@@ -679,13 +701,19 @@ impl WangkeApp {
                 ui.add_space(1.0);
                 ui.label(RichText::new(subtitle).size(12.5).color(pal.muted));
             });
+            let idle_count = self.config.accounts.iter().filter(|a| !self.running_accounts.contains(&a.id)).count();
+            let busy_count = self.config.accounts.iter().filter(|a| self.running_accounts.contains(&a.id)).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // 只要有空闲账号就允许启动（运行中再点“全部开始”= 启动其余账号）。
+                if idle_count > 0 {
+                    let label = if busy_count > 0 { "▶  开始其余账号" } else { "▶  全部开始" };
+                    if primary_button(ui, pal, label, true).clicked() { do_start = true; }
+                }
                 if !self.engines.is_empty() {
+                    ui.add_space(4.0);
                     if danger_button(ui, pal, "停止全部", true).clicked() { do_stop = true; }
                     ui.add_space(4.0);
-                    pill(ui, &format!("运行中 · {} 个账号", self.running_accounts.len().max(1)), pal.success, pal.success_soft);
-                } else {
-                    if primary_button(ui, pal, "▶  全部开始", !self.config.accounts.is_empty()).clicked() { do_start = true; }
+                    pill(ui, &format!("运行中 · {busy_count} 个账号"), pal.success, pal.success_soft);
                 }
             });
         });
@@ -771,7 +799,7 @@ impl WangkeApp {
                                 }
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if danger_ghost_button(ui, pal, "删除", self.engines.is_empty()).clicked() { remove_id = Some(acc.id.clone()); }
+                                if danger_ghost_button(ui, pal, "删除", !self.running_accounts.contains(&acc.id)).clicked() { remove_id = Some(acc.id.clone()); }
                                 let checking = probe.map(|p| p.checking).unwrap_or(false);
                                 if ghost_button(ui, pal, if checking { "检测中…" } else { "检测登录" }, !checking).clicked() { probe_id = Some(acc.id.clone()); }
                             });
@@ -870,7 +898,8 @@ impl WangkeApp {
         if let Some(id) = switch_to { self.selected_account = Some(id); ctx.request_repaint(); return; }
         let Some(current) = self.selected_account.clone() else { return; };
         let Some(account) = self.config.account(&current).cloned() else { return; };
-        let running = !self.engines.is_empty();
+        // 仅当前账号在跑时禁用本账号的开始/加载/勾选；其他账号可独立启动各自的 run。
+        let running = self.running_accounts.contains(&current);
         let need_fetch = {
             let st = self.courses_ui.entry(current.clone()).or_default();
             !st.loaded_once && !st.loading
@@ -1033,7 +1062,8 @@ impl WangkeApp {
     }
 
     fn page_run(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
-        let running = !self.engines.is_empty();
+        let any_running = !self.engines.is_empty();
+        let idle_count = self.config.accounts.iter().filter(|a| !self.running_accounts.contains(&a.id)).count();
         let mut do_start = false;
         let mut do_stop = false;
         let completed = self.run_tasks.iter().filter(|t| t.status == RunStatus::Completed).count();
@@ -1048,9 +1078,15 @@ impl WangkeApp {
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if !running {
-                if primary_button(ui, pal, "▶  开始全部账号", !self.config.accounts.is_empty()).clicked() { do_start = true; }
-            } else if danger_button(ui, pal, "■  停止全部", true).clicked() { do_stop = true; }
+            if idle_count > 0 {
+                let label = if any_running { format!("▶  开始其余账号（{idle_count}）") } else { "▶  开始全部账号".to_string() };
+                if primary_button(ui, pal, &label, true).clicked() { do_start = true; }
+                ui.add_space(4.0);
+            }
+            if any_running {
+                if danger_button(ui, pal, "■  停止全部", true).clicked() { do_stop = true; }
+                ui.add_space(4.0);
+            }
             if let Some(sum) = &self.last_summary {
                 let text = format!("上次运行：完成 {} · 失败 {} · 跳过 {} · 账号异常 {}", sum.completed, sum.failed, sum.skipped, sum.accounts_failed);
                 ui.label(RichText::new(text).size(12.0).color(pal.muted));

@@ -15,10 +15,11 @@
 | `ykt_mp4_duration` Range 探测（#2） | `bytes[o..o+4]` 在截断数据上会 panic；直接 `windows(4)` 搜 `mvhd` 可能误判；用带账号 Cookie 的客户端请求第三方 CDN 会泄露 `sessionid`；CDN 忽略 Range 时会把整片读进内存 | 重写为严格 ISO BMFF box 解析（`ftyp→moov→mvhd`，v0/v1，64 位 box），截断/伪 `mvhd`/timescale=0 全部返回 None 且有单测；新增 `HttpClient::get_public_limited`：**不带 Cookie**、硬上限 1 MiB、仅对 `.mp4` 路径探测；CDN 使用 `Range` + 上限保护 |
 | 时长兜底与 `watch_video` 不硬错（#2） | 只判断 `ccid`，已有 `media_url` 时不会探测；`media=null` 时 `load_course` 仍给 0 时长且无标注；进度接口不可用时最终仍按普通失败返回，语义含糊 | `load_course` 与 `watch_video` 都支持 `media_url`/playurl 探测；`load_course` 也落 900s 兜底并写 `duration_source`、`duration_estimated`，任务 detail 标“估算时长”；进度查询封装为 `Entry/Empty/Unavailable`，学校域无进度接口时发完心跳返回 `paused=true`（引擎 skipped 不计 failed）+ 明确提示“进度查询接口不可用，请在雨课堂网页端核对”，不伪造完成；`media=null` 场景有回归测试 |
 | 课程名优先 `course.name`、昵称回退（#2） | 正确 | 保留并补充回归测试（`nickname:""` → `name`；班级组编号串 → 真课名） |
-| 账号级 HTTP 状态（#3） | PR 未实现；其第二个提交改为多个 `EngineHandle` 并存，会各自持有 `ProgressStore` 快照整文件覆盖同一 `progress.json`（丢进度风险），且 UI 仍在任一 run 运行时禁用所有启动按钮，功能不完整 | **回退多引擎提交**，保持单引擎编排（单 run 内按 `max_concurrency` 并发账号）；实现 **`AccountSession`**：一次账号 run 内 `check_session→list_courses→load_course→watch_video` 共享同一 `HttpClient`/CookieJar，跨调用累积 Set-Cookie；不同账号各自独立；适配器 trait 改为显式接收 `&HttpClient`，无状态可复用 |
+| 账号级 HTTP 状态（#3） | PR 未实现；其第二个提交改为多个 `EngineHandle` 并存，会各自持有 `ProgressStore` 快照整文件覆盖同一 `progress.json`（丢进度风险），且 UI 仍在任一 run 运行时禁用所有启动按钮，功能不完整 | 实现 **`AccountSession`**：一次账号 run 内 `check_session→list_courses→load_course→watch_video` 共享同一 `HttpClient`/CookieJar，跨调用累积 Set-Cookie；不同账号各自独立；适配器 trait 改为显式接收 `&HttpClient`，无状态可复用。多引擎提交先回退；后续 issue #5 确认需要多 run 并存后，合并 PR #6 骨架并补齐共享 ProgressStore、按账号预留/门控等（见下一行），最终为多 run 并存 |
 | `WK_DBG` 调试输出 | 会在设置了环境变量时打印 jar 条目数、`_id`/`fid` 等元数据，生产不需要 | 删除 |
 | `examples/cx_check.rs`、`ykt_check.rs` | 硬编码个人配置路径 `E:/Hermes/...`、固定课程 ID `31349898`，不适合作为公开仓库示例 | 重写为命令行或 `WANKE_CONFIG` 指定配置，`WANKE_ACCOUNT`/`WANKE_COURSE`/`WANKE_LIMIT` 可选；使用 `AccountSession`，不打印 Cookie，不硬编码路径/课程 |
-| 版本/工程 | 缺 CI、缺变更记录、版本未升 | 版本 0.2.0；新增 `.github/workflows/ci.yml`（windows-latest：`cargo test --workspace --locked` + 静态 CRT release 构建 + 干净目录 `--smoke`）；新增 `CHANGELOG.md`；测试从 26 条增至 36 条 |
+| 版本/工程 | 缺 CI、缺变更记录、版本未升 | 版本 0.2.0；新增 `.github/workflows/ci.yml`（windows-latest：`cargo test --workspace --locked` + 静态 CRT release 构建 + 干净目录 `--smoke`）；新增 `CHANGELOG.md`；测试从 26 条增至 37 条 |
+| 后续 issue #5 / PR #6（多 run 并存） | PR #6 仅把单槽换成 `Vec<EngineHandle>`，但 (a) 多个 run 各自加载/整文件覆盖同一个 `progress.json` 会丢进度；(b) `page_courses` 仍用 `running = !engines.is_empty()` 全局禁用开始按钮，无法依次启动三个账号；(c) `running_accounts` 只在异步 `AccountStarted` 事件到达后才登记，连点会重复启动同一账号；(d) 追加 run 时 `run_tasks.clear()` 会清掉正在跑的任务 | 合并 PR #6 骨架并补齐：`ProgressStore` 按路径进程内共享（单元测试覆盖交叉写不覆盖）；GUI `running_accounts` 启动前预留、`run_accounts` 按 run_id 兜底释放；页面按钮/勾选按当前账号判断；已有 run 时右上角变为“开始其余账号”，追加启动保留任务卡片；删除账号只拦正在运行的账号 |
 
 ## 1. 自动化测试
 
@@ -27,16 +28,16 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 cargo test --workspace -j 2
 ```
 
-结果：**36 条全部通过，0 failed**（wk-app 无测试，编译通过；examples 编译通过）。
+结果：**37 条全部通过，0 failed**（wk-app 无测试，编译通过；examples 编译通过）。
 
 | 测试二进制 | 数量 | 结果 | 覆盖内容 |
 |---|---:|---|---|
-| `wk-core` 单元测试 | 25 | PASS | 既有 21 条 + `decode_text` charset/BOM、雨课堂 mp4 v0/v1/faststart 解析、非 faststart/伪 mvhd/截断/零 timescale 拒绝、仅 mp4 URL 探测 |
+| `wk-core` 单元测试 | 26 | PASS | 既有 21 条 + `decode_text` charset/BOM、雨课堂 mp4 v0/v1/faststart 解析、非 faststart/伪 mvhd/截断/零 timescale 拒绝、仅 mp4 URL 探测、共享 ProgressStore 跨 run 不互相覆盖 |
 | `chaoxing_mock.rs` | 2 | PASS | 真实流程：`/base` 仅首次下发 `cx_run=keepme`，后续非 `/base` 请求全部断言带该 Cookie（验证 `AccountSession` 跨调用 Cookie 持久化）；登录→课程→章节→心跳→完成→二次运行跳过；引擎端到端 |
 | `http_redirect.rs` | 4 | PASS | 多跳 302 每跳 Set-Cookie 累积且最终响应也合并；302/303 转 GET 丢 body、307/308 保留 POST body；304+Location 不跟随；重定向循环明确报错；`get_public_limited` 不带 Cookie 且响应截断到上限 |
 | `yuketang_mock.rs` | 4 | PASS | 既有正常主站流程（AccountSession）+ 缺 sessionid 报错；**学校域 ecut 场景**：空 nickname 回退 name、course.name 回退、`media` 仅 ccid/size 时经 playurl → Range mp4 mvhd 得 4s、CDN 探测无 Cookie、进度接口 `SYSTEM USER NOT FOUND/error_code=40000` → 不硬错不伪装完成，心跳达到时长后 paused，engine 记 skipped 不计 failed；**media=null 场景**：load_course 不失败，900s 兜底、`duration_source=fallback`、“估算时长”展示 |
 | `zhihuishu_mock.rs` | 1 | PASS | AES 表单解密校验、EV 10 项编码、prelearningNote token、saveDatabaseIntervalTimeV2 → watchState=1、引擎端到端（改为 AccountSession） |
-| **合计** | **36** | **PASS** | 三平台 mock 端到端 + HTTP 边界 + 学校域回归 |
+| **合计** | **37** | **PASS** | 三平台 mock 端到端 + HTTP 边界 + 学校域回归 + 共享进度存储 |
 
 说明：mock 用 `heartbeat_interval_secs=Some(1)` 与短时长（2s/4s）加速，请求字段/节拍顺序与生产一致；生产默认分别为学习通 60s、雨课堂 5s（6 拍/批）、智慧树 300s 主上报（最小 60s）。`request_gap_ms=0` 仅用于测试。
 
@@ -58,12 +59,12 @@ cargo test --workspace -j 2
 2. **雨课堂学校域“完成确认”**：当部署没有可用进度查询接口时（如 ecut 返回 `SYSTEM USER NOT FOUND`），本版本能按 mvhd/估算时长播完并发送全部心跳，但无法确认平台是否计完成——任务会显示“已跳过”并提示到网页端核对，**不会自动标记完成**；本地进度可能下次重播（因无法验证完成）。这是诚实取舍，不是静默失败。
 3. **时长估算**：非 faststart 的 mp4（moov 在文件尾部）无法从 1MiB Range 得到时长，会退化到 `size/100000` 估算（可能偏差较大）或 900s 兜底；可能多播或少播，完成仍以心跳/平台为准（若进度接口不可用则进入第 2 条）。
 4. **学习通 9010、智慧树易盾 -12、雨课堂异常检测**：均不绕过，按可读错误停止/等待；雨课堂限流自动重试最多 3 次。
-5. **多引擎并存**：本版本不提供多个 EngineHandle 并发写同一数据的入口；单次运行通过 `max_concurrency` 并发多个账号，每个账号一个 `AccountSession` 独立 CookieJar。若未来需要同时开多个 run，必须先把 `ProgressStore` 改为跨 run 共享锁或单写者。
+5. **多 run 并存**：支持不同账号各自点开始形成多个 EngineHandle（同一账号重复启动被拦）。同一进程内共享 `ProgressStore`（按 progress.json 路径注册）避免整文件覆盖；**同时只支持单个 GUI 进程/单个 headless 进程**，两个独立进程同时写同一数据目录仍可能互相覆盖进度（未实现跨进程文件锁）。
 6. **UI 交互回归**：仅编译/启动冒烟，没有自动点击测试；首次使用建议先走一遍添加账号→加载章节→开始短视频。
 7. **示例**：`cx_check`/`ykt_check` 为手工排障工具，运行会访问真实平台，需自行提供配置；CI 只保证编译。
 
 ## 4. 结论
 
-- 36/36 自动化测试通过；release 静态 CRT 构建成功；exe 仅依赖 Windows 系统 DLL；干净目录/中文空格路径 zip 解压 smoke 通过。
+- 37/37 自动化测试通过；release 静态 CRT 构建成功；exe 仅依赖 Windows 系统 DLL；干净目录/中文空格路径 zip 解压 smoke 通过。
 - 合并并修正了 PR #4，实现 issue #3 的 run 级账号会话，补齐了 CI、变更日志、回归测试与文档。
 - **可交付**：`dist/wangke-helper-v0.2.0-win64.zip`；建议真实账号使用时先在网页确认结果，尤其雨课堂学校域部署的完成状态。

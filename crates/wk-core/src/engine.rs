@@ -4,9 +4,10 @@ use crate::model::*;
 use crate::platform::{AccountSession, WatchProgress};
 use crate::storage::{Paths, ProgressStore};
 use chrono::{Local, Timelike};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -47,6 +48,30 @@ impl Drop for EngineHandle {
 
 pub struct Engine;
 
+/// 同一进程内，同一 progress.json 只能有一个内存中的 ProgressStore。
+///
+/// GUI 允许多个 EngineHandle 并存（不同账号各点各的开始）；若每个 Engine 各自
+/// `ProgressStore::open` 并整文件覆盖保存，两个 run 会互相覆盖对方刚写入的进度/每日时长。
+/// 用按路径共享的 Arc 让所有 run 串行读写同一份状态。不同路径（测试/多开隔离）互不影响。
+fn shared_progress_store(path: &Path) -> Arc<Mutex<ProgressStore>> {
+    static STORES: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<ProgressStore>>>>> = OnceLock::new();
+    let registry = STORES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(path)
+        }
+    });
+    let mut guard = registry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let store = Arc::new(Mutex::new(ProgressStore::open(path)));
+    guard.insert(key, Arc::downgrade(&store));
+    store
+}
+
 impl Engine {
     /// 启动一次运行。立即返回，事件通过 `handle.receiver()` 到达并以 `RunFinished` 结束。
     pub fn start(paths: &Paths, request: RunRequest, settings: Settings) -> EngineHandle {
@@ -63,7 +88,7 @@ impl Engine {
             run_id: run_id.clone(),
             accounts: accounts_total,
         });
-        let store = Arc::new(Mutex::new(ProgressStore::open(&paths.progress_path)));
+        let store = shared_progress_store(&paths.progress_path);
         let queue: Arc<Mutex<VecDeque<AccountPlan>>> =
             Arc::new(Mutex::new(request.accounts.into_iter().collect()));
         let summary = Arc::new(Mutex::new(RunSummary {
@@ -649,5 +674,37 @@ mod tests {
         }
         assert!(finished);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn progress_store_is_shared_across_engines_for_same_path() {
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("wangke-shared-store-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let paths_a = Paths::from_root(base.join("a"));
+        let paths_b = Paths::from_root(base.join("b"));
+        paths_a.ensure().unwrap();
+        paths_b.ensure().unwrap();
+        let a1 = shared_progress_store(&paths_a.progress_path);
+        let a2 = shared_progress_store(&paths_a.progress_path);
+        let b1 = shared_progress_store(&paths_b.progress_path);
+        assert!(Arc::ptr_eq(&a1, &a2), "same progress path must share one store");
+        assert!(!Arc::ptr_eq(&a1, &b1), "different roots must not share store");
+        // 两个“run”交叉写入（各自拿到同一个 Arc 的不同 clone），不能互相覆盖。
+        {
+            let mut s = a1.lock().unwrap();
+            s.update("accA", "taskA", 10, 100);
+            s.save().unwrap();
+        }
+        {
+            let mut s = a2.lock().unwrap();
+            s.update("accB", "taskB", 20, 200);
+            s.mark_completed("accA", "taskA", 100);
+            s.save().unwrap();
+        }
+        let loaded = ProgressStore::open(&paths_a.progress_path);
+        assert!(loaded.is_completed("accA", "taskA"));
+        assert_eq!(loaded.get("accB", "taskB").unwrap().played_secs, 20);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
