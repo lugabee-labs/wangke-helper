@@ -5,7 +5,7 @@
 - GitHub Release：<https://github.com/lugabee-labs/wangke-helper/releases/tag/v0.2.0>（随本次推送创建）
 - 发布包：`dist/wangke-helper-v0.2.0-win64.zip`（3,892,178 字节）
 - 发布包 SHA256：`b14a0d3a59ebeb440ecc96dfb32c920cbdb6b52ba89259bf5382cb7f999d8c5c`
-- `wangke.exe`（8,763,904 字节）SHA256：`919cc1b29dc9e32148fd78eea2c51b2bce8a9c08792a791fde3a8ea34ee2b744`
+- `wangke.exe`（8,784,384 字节）SHA256：`919cc1b29dc9e32148fd78eea2c51b2bce8a9c08792a791fde3a8ea34ee2b744`
 - 变更摘要：
   - 合并 PR #4（#1 学习通跳转链逐跳 Set-Cookie、#2 雨课堂学校域时长/课名/昵称）并修正审核发现：严格重定向语义、`media_url` 探测、`media=null` 兜底标注、无进度接口返回 paused 而非伪装完成、无 Cookie 受限 CDN 探测、严格 mp4 box 解析、移除调试输出与硬编码示例。
   - 实现 #3：`AccountSession` 账号级 run 会话共享 `HttpClient`/CookieJar。
